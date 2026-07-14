@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""sulis-emit-derivedartifact — catalogue a rendered file as a DerivedArtifact
+in the brain through the brain-runtime MCP.
+
+A DerivedArtifact is the catalogue entry for any file that is NEVER
+hand-authored, always synthesised from canonical state — e.g. the Mermaid
+state-diagram markdown the render-lifecycle path just wrote. This records where
+it landed (`--target-path`), which source entities it derives from
+(`--derived-from`, repeatable), and stamps `valid_from`, then persists it
+through the out-of-process `brain-runtime-mcp` (the SAME persistence seam the
+sibling authoring CLIs use, so schema + c4b validation is the runtime's own).
+
+`derived_from` is the schema's JSON-ENCODED array (a string, per L29/L68): each
+`--derived-from dna:<type>:<ulid>` becomes a `{"kind": "entity", "ref": "..."}`
+entry (see `_diagram_authoring.encode_derived_from`).
+
+Envelope: {"ok": true, "data": {"derivedartifact_id", "brain_root"}} /
+          {"ok": false, "error": "..."}; exit 0/1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _diagram_authoring import compose_derivedartifact  # noqa: E402
+from _mcp_client import BrainRuntimeMCP, MCPError, MCPToolError  # noqa: E402
+
+
+def _default_brain_root() -> str:
+    return os.environ.get("BRAIN_RUNTIME_ROOT") or str(
+        Path.home() / ".sulis" / ".brain"
+    )
+
+
+def _err(message: str) -> int:
+    print(json.dumps({"ok": False, "error": message}, indent=2))
+    return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Catalogue a rendered file as a DerivedArtifact in the "
+        "brain via the brain-runtime MCP."
+    )
+    parser.add_argument(
+        "--target-path", required=True,
+        help="where the rendered file lands, relative to the Project source "
+        "(e.g. .specifications/x/diagrams/state-diagrams.md)",
+    )
+    parser.add_argument("--name", required=True, help="human-readable label")
+    parser.add_argument(
+        "--type", default="diagram",
+        help="artifact kind: documentation|diagram|manifest|schema|render|other "
+        "(default: diagram)",
+    )
+    parser.add_argument(
+        "--content-type", default="mermaid",
+        help="wire format: markdown|yaml|json|jsonld|mermaid|... (default: mermaid)",
+    )
+    parser.add_argument(
+        "--tenant", required=True,
+        help="owning Tenant ref (dna:tenant:<ULID>) -> belongs_to_tenant",
+    )
+    parser.add_argument(
+        "--derived-from", action="append", default=[], dest="derived_from",
+        metavar="REF",
+        help="a source entity ref (dna:<type>:<ulid>); repeatable, >=1 required",
+    )
+    parser.add_argument(
+        "--state", default="active",
+        help="lifecycle: provisional|active|archived|superseded|deprecated "
+        "(default: active)",
+    )
+    parser.add_argument(
+        "--synthesis-workflow-ref", default=None,
+        help="optional Workflow that produces this artifact (dna:workflow:<ulid>)",
+    )
+    parser.add_argument(
+        "--valid-from", default=None,
+        help="ISO-8601 date-time the artifact became valid "
+        "(default: now, UTC)",
+    )
+    parser.add_argument("--seed", default=None, help="stable seed -> idempotent ULID")
+    parser.add_argument(
+        "--brain-root", default=None,
+        help="brain root passed to the MCP as BRAIN_RUNTIME_ROOT "
+        "(default: env BRAIN_RUNTIME_ROOT or ~/.sulis/.brain)",
+    )
+    args = parser.parse_args()
+
+    brain_root = args.brain_root or _default_brain_root()
+
+    if not args.derived_from:
+        return _err("at least one --derived-from source ref is required")
+
+    # Stamp the clock HERE (the CLI entrypoint), keeping the compose pure.
+    valid_from = args.valid_from or datetime.now(timezone.utc).isoformat()
+    # Seed defaults to target_path so re-cataloguing the same file is idempotent.
+    seed = args.seed or args.target_path
+
+    try:
+        artifact = compose_derivedartifact(
+            name=args.name,
+            target_path=args.target_path,
+            tenant=args.tenant,
+            derived_from=args.derived_from,
+            valid_from=valid_from,
+            type=args.type,
+            content_type=args.content_type,
+            state=args.state,
+            synthesis_workflow_ref=args.synthesis_workflow_ref,
+            seed=seed,
+        )
+    except (ValueError, KeyError) as exc:
+        return _err(f"could not compose derivedartifact: {exc}")
+
+    try:
+        with BrainRuntimeMCP(brain_root) as mcp:
+            mcp.save("derivedartifact", artifact)
+    except MCPToolError as exc:
+        return _err(f"derivedartifact rejected by brain-runtime: {exc}")
+    except MCPError as exc:
+        return _err(f"brain-runtime transport error: {exc}")
+    except OSError as exc:
+        return _err(f"could not reach brain-runtime: {exc}")
+
+    print(json.dumps({
+        "ok": True,
+        "data": {
+            "derivedartifact_id": artifact["id"],
+            "brain_root": brain_root,
+        },
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
