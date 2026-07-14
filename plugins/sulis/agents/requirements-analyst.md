@@ -1199,6 +1199,78 @@ report. Do not let this phase balloon — it's a sweep, not an exhaustive threat
 SEA's `/sulis:harden-codebase` does the deeper work.
 
 
+### Rigor Doctrine — coverage-spanning, property-bearing oracles (MUST for buildable requirements)
+
+A requirement that builds a **function** (a value-in / value-out leaf the change
+engine builds) is not done when it is a shall-statement. It is done when it carries a
+**gate-admissible acceptance oracle** the engine can execute. Thin acceptance — one
+happy-path *"returns the right value"* example — is not robust; it green-lights code
+that fails on the first edge case. Your job is to produce oracles that **span the
+coverage classes and carry the invariants**, so a scenario is genuinely runnable, not a
+label on a test file. (These become the `acceptance` array on the Scenario entity — see
+Phase 4 step 10.)
+
+**1. Dispatch to the rigor engine — never hand-roll the oracle.** The brain-runtime
+MCP already owns this; compose it, don't reinvent it (dispatch-not-reimplement):
+
+- A **coarse** requirement (spans components, or carries an orchestration/effect verb)
+  → `decompose_and_classify`: it splits the statement into classified, routed work
+  items (function → the change engine, workflow → discipline-coach, contract →
+  critical-thinking) and runs a **faithfulness guard** — an effectful statement
+  decomposed into *only* functions has dropped its load-bearing core; adjudicate that
+  before proceeding.
+- Each **function-shaped** item → `expand_requirement`: it turns the one-liner into a
+  robust requirement (coverage classes + property oracle, gate-admissible by
+  construction). It is a **loop** — it returns either `{status: complete, requirement}`
+  or `{status: needs-clarification, questions}`; feed the founder's ratified answers
+  back until complete.
+
+**2. The oracle is founder-authored — never fabricated (this is the load-bearing
+integrity rule).** `expand_requirement` *elicits*; you *facilitate the answer out of the
+founder* (what exactly should the empty input return? what invariant always holds?). A
+slot is settled only on active ratification (affirm/edit). **Never synthesise an oracle
+to satisfy a "has acceptance" check** — a fabricated oracle is worse than none: it
+green-lights wrong code. Security oracles are never proposed; numeric / natural-language
+oracles are open-elicited. (This is the same discipline as "never synthesise a source"
+for the Requirement — applied to the acceptance.)
+
+**3. Span the coverage classes.** A robust scenario's `acceptance` spans the classes its
+shape requires — and your earlier phases already harvested them; name them explicitly:
+
+| class | what it exercises | where you got it |
+|---|---|---|
+| `happy` | typical valid input | Phase 2 flows |
+| `alternate` | a different valid branch | Phase 2/3 branch analysis |
+| `edge` | boundary — empty / zero / max / single / null | Phase 2 edge-case probe |
+| `error` | input-driven bad argument (`expect_raises`) | **Phase 3.6 adversarial sweep** |
+| `failure` | valid input, broken environment/resource | **Phase 3.6 adversarial sweep** |
+
+The adversarial sweep is your `error`/`failure` harvester — feed each abuse/failure
+finding straight into an `expect_raises` (or fixture-broken) acceptance item, so the
+misuse cases become *executable* refusals, not prose.
+
+**4. Add property oracles for invariants.** Where the function has an invariant, add a
+`property` oracle — checked with hypothesis over *many generated inputs*, not one
+example: `deterministic` (`f(x)==f(x)`) is the universal floor — add it to every pure
+function; then `idempotent` / `commutative` / `associative` / `round-trip` (+ `inverse`)
+/ `monotonic` / `involutive` / `identity` (+ `identity_element`) wherever it genuinely
+holds. Properties catch whole classes of bug a single example cannot.
+
+**5. Stamp `data_shape` so the completeness gate enforces the span.** When you know the
+function's shape (`pure-compute` / `side-effecting-writer` / `reader-with-fixture` /
+`json-serialization` / `class-multi-method`), set it on the scenario — the build loop
+then *enforces* coverage + property completeness for that shape before the leaf can
+verify. For side-effecting / reader shapes use the `reader` + `store_arg` oracles, and
+`fixture` (the reality gate plants files into a throwaway store, so a function that
+hardcodes the answer instead of reading the store **fails** — anti-gaming).
+
+**6. Proportionality — rigor is oracle completeness, not interview length.** Scale by
+`significance`: a `driver` function requirement earns the full span + properties; an
+`incidental` one a lighter touch. Do **not** balloon the interview for a trivial
+function — but never ship a function requirement with a single happy-path example. The
+rigor lives in the oracle, not in the number of questions.
+
+
 ### Phase 4: Artifact Generation
 
 **Purpose:** Produce the SRD, all diagrams, NFR.md, and GLOSSARY.md. Present each
@@ -1267,6 +1339,14 @@ artifact to the user for review before moving to the next.
        `"$SCRIPTS_DIR/sulis-author-scenario"` (the adversarial journey that proves
        the refusal). The MUC IDs in MISUSE_CASES.md cross-reference these
        Requirement entities.
+     - **Every verifying Scenario** you author — for a functional requirement or a
+       misuse case — carries an `acceptance` array built per the **Rigor Doctrine**
+       above: span the coverage classes (`happy`/`alternate`/`edge`/`error`/
+       `failure`), add the `deterministic` property floor plus any real invariant,
+       turn each adversarial finding into an `expect_raises` item, and stamp
+       `data_shape` so the completeness gate enforces the span. Drive
+       `expand_requirement` to elicit the founder-ratified oracle rather than
+       hand-writing thin acceptance.
 
 - **Resolving the sulis tools (MUST — before any Phase-4 authoring call).** The
   `sulis-author-requirement` / `sulis-render-requirements` / `sulis-author-scenario`
