@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """sulis-emit-requirements — emit Requirement entities from an SRD file.
 
+DEPRECATED (dna:decision:01KXFMDNW0TMNT7YRCE9QZC476): this regex extractor
+(synthetic Opportunity source, default fields, marker boundary-bleed) is
+superseded by `sulis-author-requirement`, which authors Requirements natively
+with real sources + DR-057 rich fields through the brain-runtime MCP. Kept for
+the stdlib degrade path / backward compatibility only.
+
 The CLI surface for the second entity emission (n=2). Pairs with
 `sulis-emit-decision` (from CH-01KSWB). A single call emits N Requirement
 entities — one per `**FR-NN: ...**` / `**NFR-NN: ...**` block detected.

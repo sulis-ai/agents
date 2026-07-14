@@ -599,34 +599,40 @@ Branch-independent, best-effort; it never blocks the stage from completing.
 If `SULIS_CHANGE_ID` is unset (work outside a change), skip it. Don't narrate
 this to the founder; the dashboard simply stays current (FE-09).
 
-## Emit the spec into the brain graph (on completion — MUST)
+## Author the requirements into the brain graph (native — MUST)
 
-Deep mode produces an `.specifications/{name}/SRD.md` with FR-NN / NFR-NN
-blocks. Each block is a Requirement entity in the brain ontology — and the
-brain's downstream tools (DoD verification, cross-change requirement
-coverage, the dashboard) depend on those entities existing.
+The requirements are **authored natively** as brain Requirement entities during
+the requirements-analyst's Phase 4 — the analyst composes each one with its real
+fields (priority, verification method, acceptance criteria, and the DR-057
+lenses `axis` / `level` / `significance`) sourced from a **real Opportunity**
+(consumed from the change context, or minted against the product when absent).
+There is **no** post-hoc regex extraction from the SRD prose: the analyst holds
+the structured signal at authoring time and writes it straight to the graph.
 
-When deep mode has finished and the SRD has been written, emit the
-Requirement entities to the brain:
+The mechanism is the `sulis-author-requirement` CLI, which persists the
+Opportunity → Requirement chain through the brain-runtime MCP into the unified
+`~/.sulis/.brain` store (schema + dependency-order validated at the save
+boundary, so a requirement's `source` always resolves):
 
 ```bash
-"$SCRIPTS_DIR/sulis-emit-requirements" \
-  --from-srd ".specifications/{name}/SRD.md" \
-  --repo-root "$(git rev-parse --show-toplevel)"
+"$SCRIPTS_DIR/sulis-author-requirement" \
+  --spec "$SPEC_JSON" \
+  --brain-root "${SULIS_BRAIN_ROOT:-$HOME/.sulis/.brain}"
 ```
 
-Best-effort: if the brain machinery isn't available (downstream consumer,
-schemas not vendored), the emitter returns `{"ok": false, "error": ...}`
-and you proceed. The host SRD write has already succeeded; emission is a
-side-effect and never blocks the stage from completing. Don't narrate the
-emission to the founder (FE-09) — the brain simply stays current.
+The brain's downstream tools (DoD verification, cross-change requirement
+coverage, the dashboard) read those entities. Best-effort: if the brain-runtime
+isn't reachable the CLI returns `{"ok": false, "error": ...}` and you proceed —
+the host SRD write already succeeded; authoring is a side-effect that never
+blocks the stage. Don't narrate it to the founder (FE-09).
 
-For **lite** and **standard** modes (which don't dispatch the
-requirements-analyst, so there's no structured FR/NFR SRD to read from),
-skip the emission — there are no Requirement entities to extract. The
-brain only gets the structured FR/NFR form, which the deep-mode SRD
-produces; the spec itself still carries the full section structure at
-every depth.
+For **lite** and **standard** modes (which write a short SPEC.md, not a full SRD
+with FR/NFR blocks), skip authoring — there are no structured requirements to
+author. The SPEC.md is the founder-facing shorthand.
+
+> Deprecated: the earlier `sulis-emit-requirements --from-srd` regex extractor
+> (synthetic Opportunity source, default fields, boundary-bleed) is retired in
+> favour of native authoring. See `dna:decision:01KXFMDNW0TMNT7YRCE9QZC476`.
 
 ## Author the verification journey (the testable-state intake — authored first for user-facing changes)
 
