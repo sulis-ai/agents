@@ -33,7 +33,60 @@ _CROCKFORD: Final[str] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # no I/L/O/U
 # The consumer surfaces a scenario can exercise (ADR-005, FR-10). A closed
 # enum: a typo'd surface is a bug, not a third surface, so reject it at
 # authoring rather than persist a tag the brain schema would later refuse.
+#
+# NOTE (GAP 7): `surface` is a LOCAL authoring concept only — the runtime
+# Scenario schema has `unevaluatedProperties:false` and NO `surface` property,
+# so stamping it onto the entity makes the scenario un-persistable. We keep the
+# closed-enum guard (a typo'd surface is still a bug worth catching at
+# authoring) but never write `surface` onto the assembled Scenario.
 _SURFACES: Final[frozenset[str]] = frozenset({"ui", "tool"})
+
+# The three oracle keys the canonical Scenario `acceptance` item unions over
+# (schema `anyOf`: expect | expect_raises | property). An acceptance item MUST
+# carry at least one. We mirror only this minimal `anyOf` locally so a pure
+# (no-MCP) caller still fails fast on a shape-less item; the FULL well-formedness
+# check (mutual-exclusion, property sub-fields, enums) is the canonical schema's,
+# enforced by the brain-runtime on `entities_save`. Everything else in an item is
+# passed through VERBATIM so the tool never silently drops a key the schema knows.
+_ACCEPTANCE_ORACLE_KEYS: Final[tuple[str, ...]] = ("expect", "expect_raises", "property")
+
+
+def _build_acceptance(acceptance: list[dict]) -> list[dict]:
+    """Turn a spec's ``acceptance`` list into the executable oracle stamped on
+    the Scenario — a FAITHFUL, VERBATIM pass-through of each example.
+
+    The canonical ``acceptance`` item is a three-oracle union (``expect`` value /
+    ``expect_raises`` exception-type / ``property`` named-invariant) carrying rich
+    optional metadata (``given``/``args`` inputs, ``coverage_class``, ``domain``,
+    ``inverse``, ``identity_element``, ``max_examples``, ``reader``/``store_arg``,
+    ``fixture``). Rather than cherry-pick keys — which would drop any the tool
+    doesn't yet know and quietly weaken the oracle — every item is copied through
+    as-is; the brain-runtime's canonical-schema validation on save is the single
+    source of truth for well-formedness.
+
+    The only local gate (so a pure caller fails fast, and the schema's ``anyOf``
+    is honoured before the MCP round-trip) is: the list is non-empty, and each
+    item carries at least one oracle key. Raises ``ValueError`` otherwise.
+    """
+    if not acceptance:
+        raise ValueError(
+            "acceptance, when provided, must be a non-empty list of examples — "
+            "the executable oracle the change engine reads back to RUN the "
+            "scenario. Omit the key entirely for a journey-only scenario."
+        )
+    built: list[dict] = []
+    for index, item in enumerate(acceptance):
+        if not isinstance(item, dict):
+            raise ValueError(f"acceptance example #{index} must be a JSON object")
+        if not any(key in item for key in _ACCEPTANCE_ORACLE_KEYS):
+            raise ValueError(
+                f"acceptance example #{index} has no oracle: it needs at least "
+                "one of 'expect' (the return VALUE), 'expect_raises' (an "
+                "exception TYPE name), or 'property' (a named invariant). The "
+                "canonical schema's anyOf rejects an item carrying none."
+            )
+        built.append(dict(item))  # verbatim copy — never drop a key the schema knows
+    return built
 
 
 def _ulid(seed: str) -> str:
@@ -57,10 +110,12 @@ def assemble_scenario_graph(
     *,
     name: str,
     verifies: list[str],
-    exercises: str,
+    exercises: str | None = None,
     tenant: str,
     seed: str,
     steps: list[dict],
+    acceptance: list[dict] | None = None,
+    data_shape: str | None = None,
     surface: str = "ui",
     require_verifiable: bool = True,
 ) -> dict:
@@ -69,16 +124,30 @@ def assemble_scenario_graph(
     Args:
         name: the scenario's human name (e.g. "A user can pay with a saved card").
         verifies: ≥1 `dna:requirement:<ulid>` refs the scenario proves.
-        exercises: the `dna:design:<ulid>` ref it runs against.
+        exercises: OPTIONAL `dna:design:<ulid>` ref it runs against — the
+            per-component functional scope. Optional in the canonical schema
+            (GAP 8): a scenario authored before its Design exists carries no
+            ``exercises`` and is re-pointed later (``repoint_scenarios_exercises``).
+            Only stamped on the entity when provided.
         tenant: the owning `dna:tenant:<ulid>` (Step/Workflow `for_domain`).
         seed: a stable string for deterministic ULIDs (idempotent re-author).
-        surface: the consumer surface this scenario exercises — ``"ui"`` (the
-            default) or ``"tool"`` (ADR-005, FR-10). Persisted first-class on
-            the Scenario node so the verification set can be partitioned by
-            surface. Additive-optional: it does NOT feed any ULID seed, so the
-            same ``seed`` yields the same scenario id with or without a surface
-            (NFR-05). A surface outside the closed ``{ui, tool}`` enum is a
-            typo, not a third surface, and raises ``ValueError`` at authoring.
+        acceptance: OPTIONAL executable acceptance oracle — the list of examples
+            that makes the scenario RUNNABLE by the change engine (GAP 6). Each
+            item is passed through VERBATIM (see ``_build_acceptance``): a
+            three-oracle union (``expect`` / ``expect_raises`` / ``property``)
+            plus rich metadata. When provided it must be non-empty and each item
+            must carry an oracle; the canonical schema (enforced on save) is the
+            full well-formedness authority. Omit for a journey-only scenario.
+        data_shape: OPTIONAL benchmark data-shape of the function under test
+            (pure-compute / side-effecting-writer / reader-with-fixture /
+            json-serialization / class-multi-method). Stamped top-level on the
+            Scenario when provided; drives the change loop's coverage gate.
+        surface: LOCAL-ONLY authoring hint — ``"ui"`` (default) or ``"tool"``
+            (ADR-005, FR-10). NOT stamped on the Scenario: the runtime schema has
+            no ``surface`` property and ``unevaluatedProperties:false`` would
+            reject it (GAP 7). The closed-enum guard is retained (a value outside
+            ``{ui, tool}`` is a typo and raises ``ValueError``) but the value is
+            never persisted onto the entity.
         steps: ordered journey beats, each a dict:
             {"instruction": str,                 # plain-English; → agent_instructions
              "asserts": list[str] = [],          # "see X" checks → postconditions
@@ -212,12 +281,23 @@ def assemble_scenario_graph(
         "id": f"dna:scenario:{_ulid(f'{seed}:scenario')}",
         "name": name,
         "verifies": list(verifies),
-        "exercises": exercises,
         "journey": workflow_id,
-        "surface": surface,
         "state": "draft",
         "sys_status": "active",
     }
+    # exercises is optional (GAP 8): only stamped when a real (or synthetic-
+    # placeholder) Design ref is supplied — never a forced synthetic here.
+    if exercises:
+        scenario["exercises"] = exercises
+    # The executable acceptance oracle (GAP 6) — what makes the scenario
+    # RUNNABLE by the change engine. Absent for a journey-only scenario.
+    if acceptance is not None:
+        scenario["acceptance"] = _build_acceptance(acceptance)
+    # The benchmark data-shape (drives the loop's coverage gate). Optional.
+    if data_shape is not None:
+        scenario["data_shape"] = data_shape
+    # NB: `surface` is deliberately NOT stamped (GAP 7) — it is a local hint,
+    # not a schema property; the runtime would reject the entity carrying it.
 
     return {"scenarios": [scenario], "workflows": [workflow], "steps": step_entities}
 

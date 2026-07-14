@@ -1,8 +1,9 @@
 """End-to-end CLI tests for `sulis-attest-scenario` (journey-rigor #6).
 
-Seed a real journey into the brain via `sulis-author-scenario --emit`, then
-attest it by hand and prove a human-attested pass lands as evidence the
-coverage gate reads — and that an unobserved check records a fail instead.
+Seed a real journey into a local temp brain store (assembled the same way
+`sulis-author-scenario` builds it), then attest it by hand and prove a
+human-attested pass lands as evidence the coverage gate reads — and that an
+unobserved check records a fail instead.
 """
 
 from __future__ import annotations
@@ -10,7 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from _scenario_authoring import _ulid
+from _entity_adapter_local import LocalFileEntityAdapter
+from _scenario_authoring import _ulid, assemble_scenario_graph
 
 _TENANT = "dna:tenant:6XBZ93FSHN5TRX8MCS5R66FNCM"
 
@@ -32,16 +34,34 @@ def _spec() -> dict:
 
 
 def _seed(tmp_path: Path, run_tool) -> tuple[str, Path]:
-    jpath = tmp_path / "journey.json"
-    jpath.write_text(json.dumps(_spec()))
+    """Seed a real journey into a LOCAL temp brain store, then return its
+    scenario id + the base_dir attest reads from.
+
+    Assembles + saves directly via ``assemble_scenario_graph`` +
+    ``LocalFileEntityAdapter`` (the local-store seeding the author CLI used to
+    do). The author CLI itself now persists via the brain-runtime MCP with c4b
+    enforcement — which would reject this spec's un-seeded verifies/exercises
+    refs — so attest, which reads a local ``--base-dir`` store, is seeded
+    directly here rather than through the CLI's new MCP seam.
+    """
+    spec = _spec()
     base = tmp_path / ".brain" / "instances"
-    res = run_tool(
-        "sulis-author-scenario", "--journey", str(jpath),
-        "--out", str(tmp_path / "x.scenarios.jsonld"),
-        "--emit", "--base-dir", str(base), "--repo-root", str(tmp_path),
+    bundle = assemble_scenario_graph(
+        name=spec["name"], verifies=spec["verifies"], exercises=spec["exercises"],
+        tenant=spec["tenant"], seed=spec["seed"], steps=spec["steps"],
     )
-    assert res.ok, f"seed failed: {res.stderr!r}"
-    return res.data["scenario_id"], base
+    (tmp_path / "x.scenarios.jsonld").write_text(
+        json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8"
+    )
+    foundation = LocalFileEntityAdapter(base, domain="foundation")
+    for step in bundle["steps"]:
+        foundation.save("step", step)
+    for workflow in bundle["workflows"]:
+        foundation.save("workflow", workflow)
+    LocalFileEntityAdapter(base, domain="product-development").save(
+        "scenario", bundle["scenarios"][0]
+    )
+    return bundle["scenarios"][0]["id"], base
 
 
 def _passing(base: Path, scenario_id: str) -> list:

@@ -208,15 +208,12 @@ class TestAssembledEntitiesValidate:
 
 
 class TestSurfaceTag:
-    """WP-007 (FR-10, ADR-005) — a scenario carries a first-class `surface`
-    tag (ui | tool) so the verification set can be partitioned by the consumer
-    surface it exercises.
+    """GAP 7 — `surface` is a LOCAL authoring hint, NEVER a Scenario field.
 
-    Additive-optional (DESIGN.md §9.1): absent reads as `ui` (the current
-    single-surface default), so existing scenarios + their seed-derived IDs are
-    unchanged (NFR-05). The tag persists on the Scenario node and round-trips
-    through the real schema-validating adapter (NFR-D01 — brain is truth).
-    No new driver mechanism is introduced (FR-14).
+    The runtime Scenario schema has `unevaluatedProperties:false` and no
+    `surface` property, so stamping it makes the entity un-persistable (the
+    dogfood rejection). The closed-enum guard (ui | tool) is retained so a typo
+    still fails loud at authoring, but the value must never appear on the node.
     """
 
     def _surface_journey(self, surface: str | None) -> dict:
@@ -235,24 +232,23 @@ class TestSurfaceTag:
             kwargs["surface"] = surface
         return assemble_scenario_graph(**kwargs)
 
-    def test_assemble_scenario_graph_tags_surface(self, tmp_path: Path) -> None:
-        # surface="tool" => the Scenario node carries surface: tool, and the
-        # tagged scenario still validates through the real adapter (brain truth).
+    def test_surface_is_never_stamped_on_the_scenario(self, tmp_path: Path) -> None:
+        # even when a surface is supplied it must NOT land on the entity, and the
+        # surface-free scenario still validates through the real adapter.
         g = self._surface_journey("tool")
-        assert g["scenarios"][0]["surface"] == "tool"
+        assert "surface" not in g["scenarios"][0]
         adapter = LocalFileEntityAdapter(
             base_dir=tmp_path / ".brain" / "instances", domain="product-development"
         )
         adapter.save("scenario", g["scenarios"][0])  # must not raise
 
-    def test_surface_defaults_to_ui(self) -> None:
-        # omit surface => reads "ui" (back-compat with the single-surface default)
+    def test_surface_absent_by_default(self) -> None:
         g = self._surface_journey(None)
-        assert g["scenarios"][0]["surface"] == "ui"
+        assert "surface" not in g["scenarios"][0]
 
     def test_seed_stability_preserved(self) -> None:
-        # NFR-05: the same seed yields an identical scenario id whether or not a
-        # surface is supplied — surface must not feed any _ulid seed.
+        # the same seed yields an identical scenario id whether or not a surface
+        # is supplied — surface must not feed any _ulid seed.
         without = self._surface_journey(None)
         with_tool = self._surface_journey("tool")
         assert without["scenarios"][0]["id"] == with_tool["scenarios"][0]["id"]
@@ -262,10 +258,107 @@ class TestSurfaceTag:
         ]
 
     def test_invalid_surface_is_rejected(self) -> None:
-        # the tag is a closed enum (ui | tool); anything else is a typo, not a
-        # third surface — fail loud at authoring rather than persist a bad tag.
+        # the guard is a closed enum (ui | tool); anything else is a typo — fail
+        # loud at authoring even though the value is never persisted.
         with pytest.raises(ValueError, match="surface"):
             self._surface_journey("api")
+
+
+class TestAcceptanceOracle:
+    """GAP 6 — the executable acceptance oracle. When the journey spec supplies
+    `acceptance`, the assembled Scenario carries it VERBATIM so the change engine
+    can read it back and RUN the scenario. Absent => journey-only (no key)."""
+
+    def _journey_with(self, acceptance=None, data_shape=None) -> dict:
+        kwargs: dict = dict(
+            name="add(a, b) returns the sum",
+            verifies=[_ref("requirement", "req-add")],
+            exercises=_ref("design", "des-add"),
+            tenant=_TENANT,
+            seed="add-oracle-journey",
+            steps=[{"instruction": "Call add", "asserts": ["it returns the sum"]}],
+        )
+        if acceptance is not None:
+            kwargs["acceptance"] = acceptance
+        if data_shape is not None:
+            kwargs["data_shape"] = data_shape
+        return assemble_scenario_graph(**kwargs)
+
+    def test_no_acceptance_leaves_the_key_off(self) -> None:
+        # a journey-only scenario stays valid — acceptance is additive-optional.
+        g = self._journey_with()
+        assert "acceptance" not in g["scenarios"][0]
+        assert "data_shape" not in g["scenarios"][0]
+
+    def test_value_and_exception_oracles_pass_through_verbatim(self) -> None:
+        acceptance = [
+            {"args": [2, 3], "expect": 5, "coverage_class": "happy"},
+            {"given": "x", "expect_raises": "TypeError", "coverage_class": "error"},
+        ]
+        g = self._journey_with(acceptance=acceptance, data_shape="pure-compute")
+        sc = g["scenarios"][0]
+        assert sc["acceptance"] == acceptance  # verbatim, no key dropped
+        assert sc["data_shape"] == "pure-compute"
+
+    def test_property_oracle_passes_through_verbatim(self) -> None:
+        # a property oracle (deterministic, round-trip, ...) with its metadata is
+        # NOT one the tool cherry-picks — every key survives the pass-through.
+        acceptance = [
+            {"given": 5, "property": "deterministic", "coverage_class": "happy"},
+            {"given": [1, 2], "property": "round-trip", "inverse": "reverse",
+             "domain": "lists", "max_examples": 50},
+        ]
+        g = self._journey_with(acceptance=acceptance)
+        assert g["scenarios"][0]["acceptance"] == acceptance
+
+    def test_side_effect_oracle_keys_survive(self) -> None:
+        acceptance = [
+            {"given": {"k": "v"}, "expect": "v", "reader": "read_back",
+             "store_arg": "store", "fixture": {"seed.txt": "hello"}},
+        ]
+        g = self._journey_with(acceptance=acceptance)
+        assert g["scenarios"][0]["acceptance"] == acceptance
+
+    def test_empty_acceptance_list_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="non-empty"):
+            self._journey_with(acceptance=[])
+
+    def test_item_with_no_oracle_is_rejected(self) -> None:
+        # none of expect / expect_raises / property => the schema's anyOf floor.
+        with pytest.raises(ValueError, match="oracle"):
+            self._journey_with(acceptance=[{"given": 1, "coverage_class": "happy"}])
+
+
+class TestExercisesOptional:
+    """GAP 8 — `exercises` is optional. A scenario authored before its Design
+    exists carries no exercises; it must NOT be forced to a synthetic ref."""
+
+    def _journey(self, exercises=None) -> dict:
+        kwargs: dict = dict(
+            name="a scenario without a design yet",
+            verifies=[_ref("requirement", "req-noex")],
+            tenant=_TENANT,
+            seed="no-exercises-journey",
+            steps=[{"instruction": "Do the thing", "asserts": ["it worked"]}],
+        )
+        if exercises is not None:
+            kwargs["exercises"] = exercises
+        return assemble_scenario_graph(**kwargs)
+
+    def test_exercises_absent_when_not_supplied(self) -> None:
+        # Structural only: `exercises` is optional in the CANONICAL schema, so a
+        # scenario without it is well-formed. (Not asserted through the LOCAL
+        # adapter here — the vendored compiled schema still lists exercises as
+        # required and is out of scope to touch; the canonical round-trip is
+        # proven in tests/integration/test_author_scenario_cli.py against the
+        # real brain-runtime MCP.)
+        g = self._journey()
+        assert "exercises" not in g["scenarios"][0]
+
+    def test_exercises_stamped_when_supplied(self) -> None:
+        design = _ref("design", "real-design")
+        g = self._journey(exercises=design)
+        assert g["scenarios"][0]["exercises"] == design
 
 
 def test_single_step_journey_has_no_transitions_issue(tmp_path: Path) -> None:
