@@ -1,3 +1,18 @@
+## v0.172.0 — 2026-07-14
+
+**Minor — release-train batch.**
+
+- The requirements-analyst now produces rich, complete, robust requirements and
+  scenarios, and the shipped 0.171.0 authoring path is actually runnable. A new
+  Rigor Doctrine makes coverage-spanning, property-bearing, founder-authored oracles
+  the standard: dispatch to expand_requirement / decompose_and_classify, span the
+  coverage classes (happy/alternate/edge/error/failure), add the deterministic
+  property floor plus real invariants, and stamp data_shape so the completeness gate
+  enforces the span. sulis-author-scenario now emits that executable acceptance oracle
+  (value / expect_raises / property) into the brain via the MCP. Also fixes the
+  dogfound def bugs (bare commands not on PATH; dead SULIS_BRAIN_ROOT var) and installs
+  the brain-runtime runner so the rigor tools are callable downstream.
+
 ## v0.171.0 — 2026-07-14
 
 **Minor — release-train batch.**
