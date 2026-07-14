@@ -3,6 +3,17 @@
     "mobbin": {
       "type": "http",
       "url": "https://api.mobbin.com/mcp"
+    },
+    "brain-runtime": {
+      "command": "uvx",
+      "args": [
+        "--from", "git+https://github.com/sulis-ai/plugins.git#subdirectory=plugins/sulis-brain/tools/brain-runtime/mcp",
+        "--with", "git+https://github.com/sulis-ai/plugins.git#subdirectory=plugins/sulis-brain/tools/brain-runtime/python",
+        "brain-runtime-mcp"
+      ],
+      "env": {
+        "BRAIN_RUNTIME_ROOT": "${HOME}/.sulis/.brain"
+      }
     }
   }
 }

@@ -1222,6 +1222,38 @@ artifact to the user for review before moving to the next.
   9. SRD.md — The master document that ties everything together with full use case
      specifications, business rules, cross-references to diagrams, and per-use-case
      negative-requirements sections referencing MUC IDs.
+  10. **Author the requirements into the brain graph (native — the entities are
+     the source of truth, deep mode).** As you finalise each FR/NFR, author it as
+     a brain Requirement entity carrying its real fields — `priority`,
+     `verification_method`, `acceptance_criteria`, and the DR-057 lenses `axis`
+     (functional | standard — NFRs are `standard`), `level` (business |
+     stakeholder | system | software), and `significance` (driver | standard |
+     incidental) — sourced from a **real Opportunity** you consume from the change
+     context (pull it via `graph_gather_context`), or an **Actor** for a
+     stakeholder-sourced requirement. Never synthesise a source. Assemble a
+     requirements spec JSON and dispatch
+     `sulis-author-requirement --spec <path> --brain-root ${SULIS_BRAIN_ROOT:-~/.sulis/.brain}`;
+     it consumes-or-mints the Opportunity and saves the Opportunity → Requirement
+     chain in dependency order through the brain-runtime MCP into the unified
+     `~/.sulis/.brain` store. The SRD's requirement sections are then
+     **generated from** those entities via
+     `sulis-render-requirements --source <opportunity-ref>` — the deterministic
+     projection, so the prose can't drift from the graph; embed the rendered
+     Markdown into SRD.md's FR/NFR sections rather than hand-writing a second
+     copy. The entities are the source of truth; the SRD is the view. (FE-09:
+     never narrate the entities to the founder; they read the SRD.)
+
+     - **NFRs** are Requirements with `axis: standard` (they assert conformance
+       to a cross-cutting standard/policy). The measurable target lives in the
+       requirement's `acceptance_criteria` (e.g. "p95 latency < 200ms"), not in a
+       separate Metric — a Metric is an *observed* delivery/product outcome
+       (kind DORA/SPACE/product) recorded at measurement time, never a spec-time
+       target.
+     - **Misuse cases** (from Phase 3.6, the adversarial sweep) each become a
+       **negative Requirement** with `axis: standard` — the "MUST refuse / detect
+       / log" prohibition — plus a verifying Scenario authored via
+       `sulis-author-scenario` (the adversarial journey that proves the refusal).
+       The MUC IDs in MISUSE_CASES.md cross-reference these Requirement entities.
 
 - **Mapping from exploration to diagrams:**
   - Actors + goals discovered in Domain 1 and Domain 2 produce **use case diagrams**

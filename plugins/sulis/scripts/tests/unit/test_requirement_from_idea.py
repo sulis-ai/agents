@@ -192,3 +192,61 @@ def test_does_not_touch_from_srd_path() -> None:
     assert len(rs) == 1
     assert rs[0]["state"] == "draft"
     assert rs[0]["source"].startswith("dna:opportunity:")
+
+
+# ─── DR-057 rich fields (axis / level / significance / refines) ────────────
+#
+# The MCP-native author sets these at authoring time (the analyst KNOWS them),
+# closing the requirement side of the solution-spine per DR-057. They are
+# OPTIONAL: omitted → the dict stays clean under the vendored v1.0.0 schema
+# (the degrade path); present → validated by the brain-runtime MCP against the
+# v1.2.0 source. compose stays pure either way.
+
+_REAL_ACTOR = "dna:actor:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+_RICH = {"axis": "standard", "level": "system", "significance": "driver"}
+
+
+def test_rich_fields_included_when_provided() -> None:
+    """axis/level/significance/refines appear verbatim when passed."""
+    refines = ["dna:requirement:01ARZ3NDEKTSV4RRFFQ69G5FAV"]
+    r = _compose(refines=refines, **_RICH)
+    assert r["axis"] == "standard"
+    assert r["level"] == "system"
+    assert r["significance"] == "driver"
+    assert r["refines"] == refines
+
+
+def test_rich_fields_absent_when_not_provided(requirement_schema: dict) -> None:
+    """Default compose omits the rich keys entirely → vendored-v1.0.0-clean."""
+    r = _compose()
+    for k in ("axis", "level", "significance", "refines", "rationale"):
+        assert k not in r, f"{k} must be absent unless explicitly set"
+    # Still validates against the vendored (v1.0.0) schema under
+    # unevaluatedProperties:false — the degrade path stays intact.
+    jsonschema.Draft202012Validator(requirement_schema).validate(r)
+
+
+def test_actor_source_accepted() -> None:
+    """source may be a real dna:actor ref (stakeholder-sourced requirement)."""
+    r = _compose(source=_REAL_ACTOR)
+    assert r["source"] == _REAL_ACTOR
+
+
+def test_actor_and_opportunity_are_the_only_valid_source_types() -> None:
+    """A requirement/decision/etc. ref is still rejected; opp+actor pass."""
+    with pytest.raises(ValueError):
+        _compose(source="dna:requirement:01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    # both valid source types compose without raising
+    _compose(source=_REAL_OPPORTUNITY)
+    _compose(source=_REAL_ACTOR)
+
+
+def test_verification_method_override_is_respected() -> None:
+    r = _compose(verification_method="demonstration")
+    assert r["verification_method"] == "demonstration"
+
+
+def test_rationale_included_when_provided() -> None:
+    r = _compose(rationale="Derived from the login journey.")
+    assert r["rationale"] == "Derived from the login journey."
