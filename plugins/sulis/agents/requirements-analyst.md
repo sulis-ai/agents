@@ -1248,6 +1248,18 @@ artifact to the user for review before moving to the next.
      human-readable projection of these entities — not a separate source of
      truth. (FE-09: never narrate the entities to the founder; they read the SRD.)
 
+     - **NFRs** are Requirements with `axis: standard` (they assert conformance
+       to a cross-cutting standard/policy). The measurable target lives in the
+       requirement's `acceptance_criteria` (e.g. "p95 latency < 200ms"), not in a
+       separate Metric — a Metric is an *observed* delivery/product outcome
+       (kind DORA/SPACE/product) recorded at measurement time, never a spec-time
+       target.
+     - **Misuse cases** (from Phase 3.6, the adversarial sweep) each become a
+       **negative Requirement** with `axis: standard` — the "MUST refuse / detect
+       / log" prohibition — plus a verifying Scenario authored via
+       `sulis-author-scenario` (the adversarial journey that proves the refusal).
+       The MUC IDs in MISUSE_CASES.md cross-reference these Requirement entities.
+
 - **Mapping from exploration to diagrams:**
   - Actors + goals discovered in Domain 1 and Domain 2 produce **use case diagrams**
   - Integrations discovered in Domain 4 produce **sequence diagrams**
