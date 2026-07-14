@@ -52,7 +52,6 @@ _HERE = Path(__file__).resolve().parent
 _SCRIPTS_DIR = _HERE.parent.parent  # plugins/sulis/scripts
 _CAPTURE_CLI = _SCRIPTS_DIR / "sulis-capture"
 _QUERY_CLI = _SCRIPTS_DIR / "sulis-brain-query"
-_AUTHOR_CLI = _SCRIPTS_DIR / "sulis-author-scenario"
 _VERIFY_CLI = _SCRIPTS_DIR / "sulis-verify-acceptance"
 
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -63,6 +62,7 @@ from _opportunity_emission import (  # noqa: E402
     _deterministic_ulid_from,
     compose_opportunity_from_idea,
 )
+from _scenario_authoring import assemble_scenario_graph  # noqa: E402
 
 _OPP_ID_RE = re.compile(r"^dna:opportunity:[0-9A-HJKMNP-TV-Z]{26}$")
 _REQ_ID_RE = re.compile(r"^dna:requirement:[0-9A-HJKMNP-TV-Z]{26}$")
@@ -223,36 +223,39 @@ def _author_and_emit_journey(
     steps: list[dict],
     out_path: Path,
 ) -> str:
-    """Act 3 — author + emit one journey from-graph; return the Scenario id.
+    """Act 3 — assemble + emit one journey from-graph into the LOCAL store;
+    return the Scenario id.
 
-    Authors via the shipped ``sulis-author-scenario`` (reuse the PR #154 loop,
-    no new machinery), writes the durable bundle to ``out_path`` (travels with
-    the change under ``.changes/``), and emits the Scenario+Workflow+Steps into
-    the temp brain so ``sulis-verify-acceptance --scenario`` can load it.
+    This suite deliberately builds its whole world in a temp ``.brain/instances``
+    against the real vendored schemas (see module docstring). The Scenario+
+    Workflow+Steps are assembled in-process via ``assemble_scenario_graph`` and
+    saved through ``LocalFileEntityAdapter`` — exactly the local-store seeding
+    the author CLI used to do — so ``sulis-verify-acceptance --base-dir`` can
+    load them from-graph. (The author CLI itself now persists via the
+    brain-runtime MCP with c4b enforcement, which would reject this suite's
+    synthetic Design ref + local-only Requirement refs; its MCP path is covered
+    in tests/integration/test_author_scenario_cli.py.)
     """
-    journey = {
-        "name": name,
-        "verifies": verifies,
+    bundle = assemble_scenario_graph(
+        name=name,
+        verifies=verifies,
         # No real Design entity for this change (script-only kind: backend); a
-        # synthetic-but-shaped ref keeps the Scenario.exercises field valid.
-        "exercises": "dna:design:" + ("0" * 26),
-        "tenant": tenant,
-        "seed": seed,
-        "steps": steps,
-    }
-    journey_path = out_path.with_suffix(".journey.json")
-    journey_path.write_text(json.dumps(journey, indent=2), encoding="utf-8")
-    proc = _run(
-        _AUTHOR_CLI,
-        "--journey", str(journey_path),
-        "--out", str(out_path),
-        "--emit",
-        "--repo-root", str(repo_root),
-        "--base-dir", str(base_dir),
+        # synthetic-but-shaped ref keeps the vendored Scenario.exercises field
+        # (still required in the compiled schema) valid for the local adapter.
+        exercises="dna:design:" + ("0" * 26),
+        tenant=tenant,
+        seed=seed,
+        steps=steps,
     )
-    env = _parse(proc)
-    assert env["ok"] is True, f"author {name} failed: {env}"
-    return env["data"]["scenario_id"]
+    out_path.write_text(json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8")
+
+    foundation = LocalFileEntityAdapter(base_dir, domain="foundation")
+    for step in bundle["steps"]:
+        foundation.save("step", step)
+    for workflow in bundle["workflows"]:
+        foundation.save("workflow", workflow)
+    _pd_repo(base_dir).save("scenario", bundle["scenarios"][0])
+    return bundle["scenarios"][0]["id"]
 
 
 def _subprocess_tool(tool_id: str, name: str, tenant: str, *, kind: str) -> dict:

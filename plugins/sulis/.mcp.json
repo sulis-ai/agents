@@ -33,6 +33,7 @@
       "args": [
         "--from", "git+https://github.com/sulis-ai/plugins.git#subdirectory=plugins/sulis-brain/tools/brain-runtime/mcp",
         "--with", "git+https://github.com/sulis-ai/plugins.git#subdirectory=plugins/sulis-brain/tools/brain-runtime/python",
+        "--with", "git+https://github.com/sulis-ai/plugins.git#subdirectory=plugins/sulis-brain/tools/brain-runtime/runner",
         "brain-runtime-mcp"
       ],
       "env": {

@@ -1,20 +1,40 @@
 #!/usr/bin/env python3
-"""sulis-author-scenario — turn a plain-English journey spec into the Scenario graph.
+"""sulis-author-scenario — turn a plain-English journey spec into the Scenario
+graph, and persist it through the brain-runtime MCP.
 
 The `/sulis:specify` intake: the agent drafts a plain-English verification
 journey from the SRD's acceptance criteria, the founder edits it, and that
 journey-spec JSON is handed here. This assembles the IDEF0 graph underneath
 (Scenario + Workflow + Steps — see `_scenario_authoring`), writes the durable
-authored bundle (`--out`, travels with the change), and optionally emits the
-entities into the brain (`--emit`).
+authored bundle (`--out`, travels with the change), and — with `--emit` —
+persists the entities into the unified brain store through the out-of-process
+`brain-runtime-mcp` (the SAME persistence seam `sulis-author-requirement` uses).
 
-Journey-spec JSON (stdin via --journey path):
+Why MCP, not the local file adapter (GAP 5 + GAP 10): the runtime owns schema
+validation, c4b dependency-order (dangling-ref) checks, AND domain routing — so
+a Scenario lands under product-development and its Steps/Workflow under
+foundation without this tool hardcoding either path. Saves go in dependency
+order (steps → workflow → scenario) because a scenario's `journey` ref must
+already resolve when it is saved.
+
+The Scenario carries an EXECUTABLE ACCEPTANCE ORACLE (GAP 6) when the journey
+spec supplies an `acceptance` list — the `{given/args, expect | expect_raises |
+property, ...}` examples the change engine reads back to actually RUN the
+scenario. Without it a scenario is journey-only (not fed into the change tool).
+
+Journey-spec JSON (via --journey path):
     {
       "name": "A user can pay with a saved card",
-      "verifies": ["dna:requirement:<ulid>", ...],   # ≥1
-      "exercises": "dna:design:<ulid>",
+      "verifies": ["dna:requirement:<ulid>", ...],   # >=1
+      "exercises": "dna:design:<ulid>",              # OPTIONAL (GAP 8)
       "tenant": "dna:tenant:<ulid>",
-      "seed": "pay-with-saved-card",                  # stable → idempotent ULIDs
+      "seed": "pay-with-saved-card",                 # stable -> idempotent ULIDs
+      "data_shape": "pure-compute",                  # OPTIONAL
+      "acceptance": [                                # OPTIONAL executable oracle
+        {"given": [2, 3], "expect": 5, "coverage_class": "happy"},
+        {"given": "x", "expect_raises": "TypeError", "coverage_class": "error"},
+        {"given": 5, "property": "deterministic"}
+      ],
       "steps": [
         {"instruction": "Sign in as a user with a saved card",
          "asserts": ["a session is established"]},
@@ -30,7 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -38,24 +58,18 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from _entity_adapter_local import LocalFileEntityAdapter  # noqa: E402
-from _entity_repository import EntityValidationError  # noqa: E402
+from _mcp_client import BrainRuntimeMCP, MCPError, MCPToolError  # noqa: E402
 from _scenario_authoring import assemble_scenario_graph  # noqa: E402
 
-_REQUIRED = ("name", "verifies", "exercises", "tenant", "seed", "steps")
+# `exercises` is NO LONGER required (GAP 8): a scenario authored before its
+# Design exists carries no exercises and is re-pointed later.
+_REQUIRED = ("name", "verifies", "tenant", "seed", "steps")
 
 
-def _resolve_repo_root(explicit: str | None) -> Path:
-    if explicit:
-        return Path(explicit).resolve()
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, check=True, timeout=10,
-        )
-        return Path(out.stdout.strip())
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
-        return Path.cwd()
+def _default_brain_root() -> str:
+    return os.environ.get("BRAIN_RUNTIME_ROOT") or str(
+        Path.home() / ".sulis" / ".brain"
+    )
 
 
 def _err(message: str) -> int:
@@ -63,13 +77,49 @@ def _err(message: str) -> int:
     return 1
 
 
+def _persist(bundle: dict, brain_root: str) -> dict:
+    """Save the assembled graph through the brain-runtime MCP in dependency
+    order (steps -> workflow -> scenario), so every ref resolves at save time.
+
+    Steps carry a tenant `for_domain` ref; the Workflow references its steps by
+    NAME (not a ref, so it needn't precede them for c4b) but is saved before the
+    Scenario whose `journey` DOES ref it; the Scenario's `verifies`/`exercises`
+    refs must already exist in the store (the caller seeds those). The runtime
+    routes each entity to its own domain, so no foundation/product-development
+    hardcode lives here.
+    """
+    emitted = {"step": 0, "workflow": 0, "scenario": 0}
+    with BrainRuntimeMCP(brain_root) as mcp:
+        for step in bundle["steps"]:
+            mcp.save("step", step)
+            emitted["step"] += 1
+        for workflow in bundle["workflows"]:
+            mcp.save("workflow", workflow)
+            emitted["workflow"] += 1
+        for scenario in bundle["scenarios"]:
+            mcp.save("scenario", scenario)
+            emitted["scenario"] += 1
+    return emitted
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Author a Scenario graph from a plain-English journey.")
+    parser = argparse.ArgumentParser(
+        description="Author a Scenario graph from a plain-English journey and "
+        "persist it via the brain-runtime MCP."
+    )
     parser.add_argument("--journey", required=True, help="path to the journey-spec JSON")
     parser.add_argument("--out", help="path to write the assembled scenarios.jsonld bundle")
-    parser.add_argument("--emit", action="store_true", help="also persist the entities into the brain")
-    parser.add_argument("--base-dir")
-    parser.add_argument("--repo-root")
+    parser.add_argument(
+        "--emit",
+        action="store_true",
+        help="also persist the entities into the brain via the brain-runtime MCP",
+    )
+    parser.add_argument(
+        "--brain-root",
+        default=None,
+        help="brain root passed to the MCP as BRAIN_RUNTIME_ROOT "
+        "(default: env BRAIN_RUNTIME_ROOT or ~/.sulis/.brain)",
+    )
     args = parser.parse_args()
 
     jpath = Path(args.journey).resolve()
@@ -86,8 +136,11 @@ def main() -> int:
 
     try:
         bundle = assemble_scenario_graph(
-            name=spec["name"], verifies=spec["verifies"], exercises=spec["exercises"],
-            tenant=spec["tenant"], seed=spec["seed"], steps=spec["steps"],
+            name=spec["name"], verifies=spec["verifies"],
+            exercises=spec.get("exercises"), tenant=spec["tenant"],
+            seed=spec["seed"], steps=spec["steps"],
+            acceptance=spec.get("acceptance"), data_shape=spec.get("data_shape"),
+            surface=spec.get("surface", "ui"),
         )
     except (ValueError, KeyError) as exc:
         return _err(f"could not assemble the journey: {exc}")
@@ -96,21 +149,17 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8")
 
-    emitted = {"scenario": 0, "workflow": 0, "step": 0}
+    brain_root = args.brain_root or _default_brain_root()
+    emitted = None
     if args.emit:
-        repo_root = _resolve_repo_root(args.repo_root)
-        base_dir = Path(args.base_dir).resolve() if args.base_dir else repo_root / ".brain" / "instances"
-        foundation = LocalFileEntityAdapter(base_dir=base_dir, domain="foundation")
-        product = LocalFileEntityAdapter(base_dir=base_dir, domain="product-development")
         try:
-            for step in bundle["steps"]:
-                foundation.save("step", step); emitted["step"] += 1
-            for wf in bundle["workflows"]:
-                foundation.save("workflow", wf); emitted["workflow"] += 1
-            for sc in bundle["scenarios"]:
-                product.save("scenario", sc); emitted["scenario"] += 1
-        except EntityValidationError as exc:
-            return _err(f"assembled entity failed validation on emit: {exc}")
+            emitted = _persist(bundle, brain_root)
+        except MCPToolError as exc:
+            return _err(f"assembled entity rejected by brain-runtime: {exc}")
+        except MCPError as exc:
+            return _err(f"brain-runtime transport error: {exc}")
+        except OSError as exc:
+            return _err(f"could not reach brain-runtime: {exc}")
 
     print(json.dumps({
         "ok": True,
@@ -119,7 +168,8 @@ def main() -> int:
             "workflow_id": bundle["workflows"][0]["id"],
             "step_count": len(bundle["steps"]),
             "out": str(out_path),
-            "emitted": emitted if args.emit else None,
+            "brain_root": brain_root if args.emit else None,
+            "emitted": emitted,
         },
     }, indent=2))
     return 0
