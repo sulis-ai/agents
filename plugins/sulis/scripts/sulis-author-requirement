@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""sulis-author-requirement — author Requirement entities (+ their source
+Opportunity) into the brain through the brain-runtime MCP.
+
+The MCP-native replacement for the brittle regex SRD extractor. Composition is
+unchanged (``compose_requirement_from_idea`` — the same vendored shape); what
+changes is persistence: entities are saved through the out-of-process
+brain-runtime over stdio JSON-RPC, so schema + dependency-order (c4b lineage)
+validation is the runtime's, not a re-implementation here.
+
+Consume-or-mint of the source Opportunity:
+
+  - ``opportunity.id`` given  -> CONSUME: verified present via ``entities_get``
+    (error if absent). It is the default ``source`` for every requirement.
+  - else ``job_statement`` + ``for_product`` given -> MINT a deterministic
+    Opportunity (idempotent: ``entities_get`` first, save only when absent).
+  - else -> no default source; every requirement MUST carry its own ``source``.
+
+Saves happen in dependency order (opportunity before requirements) so a
+requirement's ``source`` always resolves — no dangling c4b violation.
+
+Spec JSON (via ``--spec <path>``):
+    {
+      "opportunity": {"id"|("for_product"+"job_statement"), "seed", "state",
+                      "evidence": [...], "impact": "..."},
+      "requirements": [
+        {"statement", "priority", "verification_method", "acceptance_criteria",
+         "axis", "level", "significance", "refines": [...], "rationale",
+         "seed", "source"}   # source optional per-req override
+      ]
+    }
+
+Envelope: {"ok": true, "data": {...}} / {"ok": false, "error": "..."}; exit 0/1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _mcp_client import BrainRuntimeMCP, MCPError, MCPToolError  # noqa: E402
+from _requirement_emission import (  # noqa: E402
+    _deterministic_ulid_from,
+    compose_requirement_from_idea,
+)
+
+
+class SpecError(ValueError):
+    """The spec is structurally invalid (missing keys, no resolvable source)."""
+
+
+def _default_brain_root() -> str:
+    return os.environ.get("BRAIN_RUNTIME_ROOT") or str(
+        Path.home() / ".sulis" / ".brain"
+    )
+
+
+def _err(message: str) -> int:
+    print(json.dumps({"ok": False, "error": message}, indent=2))
+    return 1
+
+
+def _opportunity_seed(opp: dict) -> str:
+    """Stable seed for a minted Opportunity's deterministic id."""
+    return str(opp.get("seed") or opp.get("job_statement") or "")
+
+
+def _opportunity_source_id(opp: dict | None) -> tuple[str | None, str]:
+    """Resolve the default requirement source from the opportunity block.
+
+    Pure (no I/O) — the minted id is deterministic, the consumed id is given —
+    so the whole spec can be planned before the MCP session opens.
+
+    Returns ``(source_id, mode)`` where mode ∈ {"consume", "mint", "none"}.
+    """
+    if not isinstance(opp, dict):
+        return None, "none"
+    if opp.get("id"):
+        return str(opp["id"]), "consume"
+    if opp.get("job_statement") and opp.get("for_product"):
+        ulid = _deterministic_ulid_from(f"opportunity:{_opportunity_seed(opp)}")
+        return f"dna:opportunity:{ulid}", "mint"
+    return None, "none"
+
+
+def plan_spec(spec: dict) -> dict:
+    """Validate spec structure and resolve every requirement's source. No I/O.
+
+    Raises ``SpecError`` when a requirement has neither an opportunity block to
+    source from nor a per-requirement ``source`` override — the code-level "no
+    orphan requirements" gate, enforced before any MCP call.
+    """
+    if not isinstance(spec, dict):
+        raise SpecError("spec must be a JSON object")
+    requirements = spec.get("requirements")
+    if not isinstance(requirements, list) or not requirements:
+        raise SpecError("spec must contain a non-empty 'requirements' list")
+
+    opp = spec.get("opportunity")
+    source_id, mode = _opportunity_source_id(opp)
+
+    planned: list[dict] = []
+    for index, req in enumerate(requirements):
+        if not isinstance(req, dict):
+            raise SpecError(f"requirement #{index} must be a JSON object")
+        if not req.get("statement"):
+            raise SpecError(f"requirement #{index} is missing 'statement'")
+        effective_source = req.get("source") or source_id
+        if not effective_source:
+            raise SpecError(
+                f"requirement #{index} has no source: provide an 'opportunity' "
+                "block (id, or job_statement+for_product) or a per-requirement "
+                "'source' ref"
+            )
+        planned.append({"req": req, "source": effective_source})
+
+    return {"opportunity": opp, "source_id": source_id, "mode": mode,
+            "planned": planned}
+
+
+def _mint_opportunity(mcp: BrainRuntimeMCP, opp: dict, source_id: str) -> int:
+    """Idempotently persist a minted Opportunity. Returns 1 if newly saved."""
+    if mcp.get("opportunity", source_id) is not None:
+        return 0
+    instance = {
+        "id": source_id,
+        "for_product": opp["for_product"],
+        "job_statement": opp["job_statement"],
+        "state": opp.get("state", "hypothesis"),
+        "sys_status": "active",
+    }
+    evidence = opp.get("evidence")
+    if evidence is not None:
+        instance["evidence"] = evidence
+    impact = opp.get("impact")
+    if impact is not None:
+        instance["impact"] = impact
+    mcp.save("opportunity", instance)
+    return 1
+
+
+def _compose(req: dict, source: str) -> dict:
+    """Build a Requirement dict from a spec entry via the shared composer."""
+    return compose_requirement_from_idea(
+        statement=req["statement"],
+        source=source,
+        seed=str(req.get("seed") or req["statement"]),
+        priority=req.get("priority", "must"),
+        acceptance_criteria=req.get("acceptance_criteria"),
+        verification_method=req.get("verification_method", "test"),
+        axis=req.get("axis"),
+        level=req.get("level"),
+        significance=req.get("significance"),
+        refines=req.get("refines"),
+        rationale=req.get("rationale"),
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Author Requirement entities (+ source Opportunity) into "
+        "the brain via the brain-runtime MCP."
+    )
+    parser.add_argument("--spec", required=True, help="path to the spec JSON")
+    parser.add_argument(
+        "--brain-root",
+        default=None,
+        help="brain root passed to the MCP as BRAIN_RUNTIME_ROOT "
+        "(default: env BRAIN_RUNTIME_ROOT or ~/.sulis/.brain)",
+    )
+    args = parser.parse_args()
+
+    brain_root = args.brain_root or _default_brain_root()
+
+    spec_path = Path(args.spec).resolve()
+    if not spec_path.exists():
+        return _err(f"spec not found: {spec_path}")
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        return _err(f"spec is not valid JSON: {exc}")
+
+    try:
+        plan = plan_spec(spec)
+    except SpecError as exc:
+        return _err(str(exc))
+
+    # Compose requirements up front so a malformed source ref (ValueError from
+    # the composer) is surfaced before the MCP session opens.
+    try:
+        composed = [
+            (_compose(item["req"], item["source"])) for item in plan["planned"]
+        ]
+    except (ValueError, KeyError) as exc:
+        return _err(f"could not compose requirement: {exc}")
+
+    minted = 0
+    saved: list[dict] = []
+    try:
+        with BrainRuntimeMCP(brain_root) as mcp:
+            source_id = plan["source_id"]
+            if plan["mode"] == "consume":
+                if mcp.get("opportunity", source_id) is None:
+                    return _err(
+                        f"opportunity to consume not found in brain: {source_id}"
+                    )
+            elif plan["mode"] == "mint":
+                minted = _mint_opportunity(mcp, plan["opportunity"], source_id)
+
+            for requirement in composed:
+                mcp.save("requirement", requirement)
+                saved.append(
+                    {"id": requirement["id"], "statement": requirement["statement"]}
+                )
+    except MCPToolError as exc:
+        return _err(str(exc))
+    except MCPError as exc:
+        return _err(f"brain-runtime transport error: {exc}")
+
+    print(json.dumps({
+        "ok": True,
+        "data": {
+            "brain_root": brain_root,
+            "opportunity_id": plan["source_id"],
+            "requirements": saved,
+            "counts": {
+                "opportunity_minted": minted,
+                "requirements": len(saved),
+            },
+        },
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

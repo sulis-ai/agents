@@ -88,6 +88,14 @@ _ACCEPTANCE_MARKER_RE: Final = re.compile(
 # path only ever sources from an Opportunity.
 _OPPORTUNITY_REF_RE: Final = re.compile(r"^dna:opportunity:[0-9A-HJKMNP-TV-Z]{26}$")
 
+# The schema's `source` admits a `dna:opportunity:` OR `dna:actor:` ref (a
+# requirement is sourced from a validated need OR a stakeholder). The
+# from-idea author accepts both — an Opportunity for a validated-need
+# requirement, an Actor for a stakeholder-sourced one.
+_SOURCE_REF_RE: Final = re.compile(
+    r"^dna:(opportunity|actor):[0-9A-HJKMNP-TV-Z]{26}$"
+)
+
 
 # ─── id derivation ────────────────────────────────────────────────────────
 
@@ -174,6 +182,15 @@ def compose_requirements_from_srd(
 ) -> list[dict]:
     """Pure transformation: SRD text + path → list of Requirement entity dicts.
 
+    DEPRECATED (dna:decision:01KXFMDNW0TMNT7YRCE9QZC476). The regex extraction
+    path — synthetic Opportunity source, default fields, and marker
+    boundary-bleed — is retired in favour of native authoring: the
+    requirements-analyst composes Requirements at authoring time (real
+    Opportunity/Actor source, DR-057 rich fields) and persists them through the
+    brain-runtime MCP via `sulis-author-requirement`. Retained only as the
+    stdlib degrade path and for backward compatibility; do not wire into new
+    flows.
+
     Args:
         srd_text: the full SRD markdown content.
         srd_path: a string identifier for the source SRD (path or any stable
@@ -235,6 +252,12 @@ def compose_requirement_from_idea(
     seed: str,
     priority: str = "must",
     acceptance_criteria: list[str] | None = None,
+    verification_method: str = "test",
+    axis: str | None = None,
+    level: str | None = None,
+    significance: str | None = None,
+    refines: list[str] | None = None,
+    rationale: str | None = None,
 ) -> dict:
     """Pure transform: single idea fields → one Requirement entity dict. No I/O.
 
@@ -271,24 +294,24 @@ def compose_requirement_from_idea(
             ADR-003). Fail loud — never compose a Requirement that can't trace
             to a real Opportunity.
     """
-    if not _OPPORTUNITY_REF_RE.match(source):
+    if not _SOURCE_REF_RE.match(source):
         raise ValueError(
             "compose_requirement_from_idea: `source` must be a real "
-            "Opportunity reference matching "
-            "'dna:opportunity:<26-char-ULID>' (ADR-005: no orphan "
+            "Opportunity or Actor reference matching "
+            "'dna:(opportunity|actor):<26-char-ULID>' (ADR-005: no orphan "
             f"requirements); got {source!r}. The caller must pass the id of "
-            "an Opportunity it has already emitted — never a synthetic "
-            "placeholder."
+            "an Opportunity (validated need) or Actor (stakeholder) it has "
+            "already emitted — never a synthetic placeholder."
         )
 
     req_ulid = _deterministic_ulid_from(f"requirement-from-idea:{seed}")
 
-    return {
+    requirement: dict = {
         "id": f"dna:requirement:{req_ulid}",
         "statement": _flatten(statement),
         "priority": priority,
         "source": source,
-        "verification_method": "test",
+        "verification_method": verification_method,
         "acceptance_criteria": (
             acceptance_criteria
             if acceptance_criteria
@@ -297,6 +320,23 @@ def compose_requirement_from_idea(
         "state": "draft",
         "sys_status": "active",
     }
+
+    # DR-057 rich fields — the requirement-side lenses the MCP-native author
+    # sets at authoring time (validated by the brain-runtime against the
+    # v1.2.0 source). OPTIONAL: included only when supplied, so an omitted
+    # call stays clean under the vendored v1.0.0 schema (the degrade path).
+    if axis is not None:
+        requirement["axis"] = axis
+    if level is not None:
+        requirement["level"] = level
+    if significance is not None:
+        requirement["significance"] = significance
+    if refines:
+        requirement["refines"] = refines
+    if rationale is not None:
+        requirement["rationale"] = rationale
+
+    return requirement
 
 
 def emit_requirements_from_srd(

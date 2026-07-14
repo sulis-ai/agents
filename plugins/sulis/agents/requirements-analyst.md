@@ -1222,6 +1222,22 @@ artifact to the user for review before moving to the next.
   9. SRD.md — The master document that ties everything together with full use case
      specifications, business rules, cross-references to diagrams, and per-use-case
      negative-requirements sections referencing MUC IDs.
+  10. **Author the requirements into the brain graph (native — the entities are
+     the source of truth, deep mode).** As you finalise each FR/NFR, author it as
+     a brain Requirement entity carrying its real fields — `priority`,
+     `verification_method`, `acceptance_criteria`, and the DR-057 lenses `axis`
+     (functional | standard — NFRs are `standard`), `level` (business |
+     stakeholder | system | software), and `significance` (driver | standard |
+     incidental) — sourced from a **real Opportunity** you consume from the change
+     context (pull it via `graph_gather_context`), or an **Actor** for a
+     stakeholder-sourced requirement. Never synthesise a source. Assemble a
+     requirements spec JSON and dispatch
+     `sulis-author-requirement --spec <path> --brain-root ${SULIS_BRAIN_ROOT:-~/.sulis/.brain}`;
+     it consumes-or-mints the Opportunity and saves the Opportunity → Requirement
+     chain in dependency order through the brain-runtime MCP into the unified
+     `~/.sulis/.brain` store. The SRD's requirement sections are the
+     human-readable projection of these entities — not a separate source of
+     truth. (FE-09: never narrate the entities to the founder; they read the SRD.)
 
 - **Mapping from exploration to diagrams:**
   - Actors + goals discovered in Domain 1 and Domain 2 produce **use case diagrams**
