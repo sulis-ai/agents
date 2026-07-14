@@ -617,7 +617,7 @@ boundary, so a requirement's `source` always resolves):
 ```bash
 "$SCRIPTS_DIR/sulis-author-requirement" \
   --spec "$SPEC_JSON" \
-  --brain-root "${SULIS_BRAIN_ROOT:-$HOME/.sulis/.brain}"
+  --brain-root "${BRAIN_RUNTIME_ROOT:-$HOME/.sulis/.brain}"
 ```
 
 The brain's downstream tools (DoD verification, cross-change requirement

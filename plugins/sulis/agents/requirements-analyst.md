@@ -1239,18 +1239,21 @@ artifact to the user for review before moving to the next.
      stakeholder | system | software), and `significance` (driver | standard |
      incidental) — sourced from a **real Opportunity** you consume from the change
      context (pull it via `graph_gather_context`), or an **Actor** for a
-     stakeholder-sourced requirement. Never synthesise a source. Assemble a
-     requirements spec JSON and dispatch
-     `sulis-author-requirement --spec <path> --brain-root ${SULIS_BRAIN_ROOT:-~/.sulis/.brain}`;
-     it consumes-or-mints the Opportunity and saves the Opportunity → Requirement
-     chain in dependency order through the brain-runtime MCP into the unified
-     `~/.sulis/.brain` store. The SRD's requirement sections are then
-     **generated from** those entities via
-     `sulis-render-requirements --source <opportunity-ref>` — the deterministic
-     projection, so the prose can't drift from the graph; embed the rendered
-     Markdown into SRD.md's FR/NFR sections rather than hand-writing a second
-     copy. The entities are the source of truth; the SRD is the view. (FE-09:
-     never narrate the entities to the founder; they read the SRD.)
+     stakeholder-sourced requirement. Never synthesise a source. Resolve
+     `$SCRIPTS_DIR` once (see **Resolving the sulis tools** below — the CLIs
+     live in the plugin cache, never on `PATH`), assemble a requirements spec
+     JSON, and dispatch
+     `"$SCRIPTS_DIR/sulis-author-requirement" --spec <path>`; it consumes-or-mints
+     the Opportunity and saves the Opportunity → Requirement chain in dependency
+     order through the brain-runtime MCP into `~/.sulis/.brain` (its default root,
+     which matches the MCP's `BRAIN_RUNTIME_ROOT` — pass
+     `--brain-root "$BRAIN_RUNTIME_ROOT"` only if the operator set a custom one).
+     The SRD's requirement sections are then **generated from** those entities via
+     `"$SCRIPTS_DIR/sulis-render-requirements" --source <opportunity-ref>` — the
+     deterministic projection, so the prose can't drift from the graph; embed the
+     rendered Markdown into SRD.md's FR/NFR sections rather than hand-writing a
+     second copy. The entities are the source of truth; the SRD is the view.
+     (FE-09: never narrate the entities to the founder; they read the SRD.)
 
      - **NFRs** are Requirements with `axis: standard` (they assert conformance
        to a cross-cutting standard/policy). The measurable target lives in the
@@ -1261,8 +1264,36 @@ artifact to the user for review before moving to the next.
      - **Misuse cases** (from Phase 3.6, the adversarial sweep) each become a
        **negative Requirement** with `axis: standard` — the "MUST refuse / detect
        / log" prohibition — plus a verifying Scenario authored via
-       `sulis-author-scenario` (the adversarial journey that proves the refusal).
-       The MUC IDs in MISUSE_CASES.md cross-reference these Requirement entities.
+       `"$SCRIPTS_DIR/sulis-author-scenario"` (the adversarial journey that proves
+       the refusal). The MUC IDs in MISUSE_CASES.md cross-reference these
+       Requirement entities.
+
+- **Resolving the sulis tools (MUST — before any Phase-4 authoring call).** The
+  `sulis-author-requirement` / `sulis-render-requirements` / `sulis-author-scenario`
+  CLIs are **not on `PATH`** — when the plugin is installed downstream they live
+  under the plugin cache. Resolve the scripts directory ONCE and substitute the
+  literal path at every `"$SCRIPTS_DIR/…"` call (env vars do not persist between
+  Bash tool calls):
+
+  ```bash
+  SCRIPTS_DIR=""
+  _sulis_bin=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -E 'sulis-ai-agents/sulis/[^/]+/bin$' | head -1)
+  if [ -n "$_sulis_bin" ] && [ -d "$(dirname "$_sulis_bin")/scripts" ]; then
+    SCRIPTS_DIR="$(dirname "$_sulis_bin")/scripts"
+  fi
+  # Dev fallback: marketplace repo cwd.
+  if [ -z "$SCRIPTS_DIR" ] && [ -f "plugins/sulis/scripts/sulis-author-requirement" ]; then
+    SCRIPTS_DIR="$(pwd)/plugins/sulis/scripts"
+  fi
+  # Last-resort: version-aware cache pick (numeric, NOT lexical).
+  if [ -z "$SCRIPTS_DIR" ]; then
+    SCRIPTS_DIR=$(find ~/.claude/plugins/cache -name sulis-author-requirement -type f -path '*/sulis/*/scripts/*' 2>/dev/null \
+      | sed -E 's#(.*/sulis/)([^/]+)(/scripts/.*)#\2 &#' \
+      | sort -t. -k1,1n -k2,2n -k3,3n | tail -1 | cut -d' ' -f2- | xargs -I{} dirname {} 2>/dev/null)
+  fi
+  [ -z "$SCRIPTS_DIR" ] && { echo "ERROR: cannot find the sulis tools. Run: claude plugin install sulis@sulis-ai-agents" >&2; exit 1; }
+  echo "SCRIPTS_DIR=$SCRIPTS_DIR"
+  ```
 
 - **Mapping from exploration to diagrams:**
   - Actors + goals discovered in Domain 1 and Domain 2 produce **use case diagrams**
