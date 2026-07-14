@@ -1244,9 +1244,13 @@ artifact to the user for review before moving to the next.
      `sulis-author-requirement --spec <path> --brain-root ${SULIS_BRAIN_ROOT:-~/.sulis/.brain}`;
      it consumes-or-mints the Opportunity and saves the Opportunity → Requirement
      chain in dependency order through the brain-runtime MCP into the unified
-     `~/.sulis/.brain` store. The SRD's requirement sections are the
-     human-readable projection of these entities — not a separate source of
-     truth. (FE-09: never narrate the entities to the founder; they read the SRD.)
+     `~/.sulis/.brain` store. The SRD's requirement sections are then
+     **generated from** those entities via
+     `sulis-render-requirements --source <opportunity-ref>` — the deterministic
+     projection, so the prose can't drift from the graph; embed the rendered
+     Markdown into SRD.md's FR/NFR sections rather than hand-writing a second
+     copy. The entities are the source of truth; the SRD is the view. (FE-09:
+     never narrate the entities to the founder; they read the SRD.)
 
      - **NFRs** are Requirements with `axis: standard` (they assert conformance
        to a cross-cutting standard/policy). The measurable target lives in the

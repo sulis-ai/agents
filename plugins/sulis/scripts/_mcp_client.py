@@ -218,3 +218,51 @@ class BrainRuntimeMCP:
         )
         valid = isinstance(payload, dict) and payload.get("valid", not violations)
         return bool(valid), violations
+
+    def query(
+        self,
+        entity_type: str,
+        where: list[dict] | None = None,
+        *,
+        domain: str = "product-development",
+    ) -> list[dict]:
+        """Return every entity of ``entity_type`` matching every ``where`` clause.
+
+        Thin wrapper over the ``entities_query`` MCP tool. ``where`` is a list of
+        ``{"field", "op", "value"}`` clauses (op ∈ {eq, in, contains}); an empty
+        or ``None`` list matches every instance of the type. Clauses are ANDed by
+        the runtime.
+
+        The runtime answers with a text payload shaped
+        ``{"count": N, "entities": [...]}``; older/alternate builds may return
+        ``{"results": [...]}`` or a bare JSON list. All three shapes are
+        normalised to the list of instance dicts. Raises ``MCPToolError`` when the
+        payload signals a rejection (bad field, unknown op).
+        """
+        result, payload = self._call_tool(
+            "entities_query",
+            {
+                "entity_type": entity_type,
+                "domain": domain,
+                "where": where or [],
+            },
+        )
+        if result.get("isError") or _is_error_payload(payload):
+            message = (
+                _error_message(payload)
+                if isinstance(payload, dict)
+                else "query rejected by brain-runtime"
+            )
+            violations = payload.get("violations") if isinstance(payload, dict) else None
+            raise MCPToolError(message, violations)
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, dict):
+            entities = payload.get("entities")
+            if entities is None:
+                entities = payload.get("results")
+            if isinstance(entities, list):
+                return entities
+        raise MCPError(
+            f"entities_query returned an unexpected payload shape: {payload!r}"
+        )
