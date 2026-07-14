@@ -223,6 +223,11 @@ def main() -> int:
         return _err(str(exc))
     except MCPError as exc:
         return _err(f"brain-runtime transport error: {exc}")
+    except OSError as exc:
+        # brain-runtime-mcp not on PATH / cannot spawn — best-effort degrade:
+        # the host SRD write already succeeded, authoring is a non-blocking
+        # side-effect, so return the error envelope rather than a traceback.
+        return _err(f"could not reach brain-runtime: {exc}")
 
     print(json.dumps({
         "ok": True,

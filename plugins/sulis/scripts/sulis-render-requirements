@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""sulis-render-requirements — render authored Requirement entities as a
+deterministic Markdown "requirements section".
+
+The human-readable *projection* of the graph. The SRD's requirement list is
+never hand-maintained: it is regenerated from the Requirement entities the
+brain owns, so the prose can never drift from the entities. Selection is by
+source (every active Requirement tracing to one Opportunity/Actor) or by an
+explicit id list; rendering is a pure, stable transform (`render_markdown`).
+
+Selection (exactly one):
+  --source <dna:opportunity|actor ref>  every active Requirement whose `source`
+                                        == it (via the entities_query MCP tool).
+  --ids id1,id2,...                     exactly those Requirements (entities_get).
+
+Output: the Markdown goes to --out (a path) or stdout. On success exit 0. On
+error (brain unreachable, bad selection) print {"ok": false, "error": ...} to
+stderr and exit 1. A selection that matches zero Requirements is NOT an error:
+an empty-but-valid section renders and exit is 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _mcp_client import BrainRuntimeMCP, MCPError, MCPToolError  # noqa: E402
+
+
+# Non-functional requirements are the `axis == "standard"` lens; everything
+# else (functional or an unset axis) is functional.
+_NFR_AXIS = "standard"
+
+# Significance drives intra-section order: drivers first, then standards, then
+# incidentals, then anything unset. A stable rank keeps the projection diff-clean.
+_SIGNIFICANCE_ORDER = {"driver": 0, "standard": 1, "incidental": 2}
+_SIGNIFICANCE_UNSET_RANK = 3
+
+
+def _default_brain_root() -> str:
+    return os.environ.get("BRAIN_RUNTIME_ROOT") or str(
+        Path.home() / ".sulis" / ".brain"
+    )
+
+
+def _err(message: str) -> int:
+    print(json.dumps({"ok": False, "error": message}, indent=2), file=sys.stderr)
+    return 1
+
+
+# ─── pure rendering ─────────────────────────────────────────────────────────
+
+
+def _is_active(req: dict) -> bool:
+    return req.get("sys_status", "active") == "active"
+
+
+def _is_nfr(req: dict) -> bool:
+    return req.get("axis") == _NFR_AXIS
+
+
+def _significance_rank(req: dict) -> int:
+    return _SIGNIFICANCE_ORDER.get(req.get("significance"), _SIGNIFICANCE_UNSET_RANK)
+
+
+def _sort_key(req: dict) -> tuple[int, str]:
+    """Stable order within a subsection: significance rank, then id."""
+    return (_significance_rank(req), str(req.get("id", "")))
+
+
+def _short_source(source: str | None) -> str:
+    """The last 6 chars of a source ref — enough to disambiguate at a glance."""
+    if not source:
+        return "unknown"
+    return str(source)[-6:]
+
+
+def _render_block(req: dict, label: str) -> list[str]:
+    """One requirement's Markdown block. `label` is e.g. "FR1" / "NFR2"."""
+    statement = str(req.get("statement", "")).strip()
+    lines = [f"- **{label}** — {statement}  "]
+
+    meta_parts: list[str] = []
+    for field in ("priority", "level", "significance"):
+        value = req.get(field)
+        if value:
+            meta_parts.append(f"{field}: {value}")
+    if meta_parts:
+        lines.append("  " + " · ".join(meta_parts))
+
+    acceptance = req.get("acceptance_criteria")
+    if isinstance(acceptance, list) and acceptance:
+        lines.append("  Acceptance:")
+        for criterion in acceptance:
+            lines.append(f"    - {str(criterion).strip()}")
+
+    lines.append(f"  Traces to: {_short_source(req.get('source'))}")
+    lines.append(f"  <!-- {req.get('id', '')} -->")
+    return lines
+
+
+def _render_subsection(header: str, requirements: list[dict], prefix: str) -> list[str]:
+    """A `### Header` subsection: sorted, numbered blocks or a `_(none yet)_` note."""
+    lines = [f"### {header}", ""]
+    if not requirements:
+        lines.append("_(none yet)_")
+        lines.append("")
+        return lines
+    for index, req in enumerate(sorted(requirements, key=_sort_key), start=1):
+        lines.extend(_render_block(req, f"{prefix}{index}"))
+        lines.append("")
+    return lines
+
+
+def render_markdown(requirements: list[dict]) -> str:
+    """Deterministic Markdown projection of a list of Requirement dicts.
+
+    Pure (no I/O). Inactive entities (`sys_status` != "active") are skipped.
+    Renders two stable subsections — Functional (axis != "standard") then
+    Non-Functional (axis == "standard") — each sorted by significance
+    (driver, standard, incidental, unset) then id, numbered by sorted position
+    (FR1, FR2 / NFR1, NFR2). An empty subsection renders a `_(none yet)_` note,
+    so the section is always structurally valid.
+    """
+    active = [req for req in requirements if _is_active(req)]
+    functional = [req for req in active if not _is_nfr(req)]
+    nonfunctional = [req for req in active if _is_nfr(req)]
+
+    lines: list[str] = []
+    lines.extend(_render_subsection("Functional Requirements", functional, "FR"))
+    lines.extend(_render_subsection("Non-Functional Requirements", nonfunctional, "NFR"))
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+# ─── selection ──────────────────────────────────────────────────────────────
+
+
+def _select_by_source(mcp: BrainRuntimeMCP, source: str) -> list[dict]:
+    return mcp.query(
+        "requirement", [{"field": "source", "op": "eq", "value": source}]
+    )
+
+
+def _select_by_ids(mcp: BrainRuntimeMCP, ids: list[str]) -> list[dict]:
+    found: list[dict] = []
+    for entity_id in ids:
+        entity = mcp.get("requirement", entity_id)
+        if entity is not None:
+            found.append(entity)
+    return found
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Render authored Requirement entities as a deterministic "
+        "Markdown requirements section (the projection of the graph)."
+    )
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
+        "--source",
+        help="a dna:opportunity|actor ref: render every active Requirement "
+        "whose `source` == it",
+    )
+    selection.add_argument(
+        "--ids",
+        help="comma-separated Requirement ids to render exactly",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="write the Markdown here (default: stdout)",
+    )
+    parser.add_argument(
+        "--brain-root",
+        default=None,
+        help="brain root passed to the MCP as BRAIN_RUNTIME_ROOT "
+        "(default: env BRAIN_RUNTIME_ROOT or ~/.sulis/.brain)",
+    )
+    args = parser.parse_args()
+
+    brain_root = args.brain_root or _default_brain_root()
+
+    ids: list[str] = []
+    if args.ids is not None:
+        ids = [part.strip() for part in args.ids.split(",") if part.strip()]
+        if not ids:
+            return _err("--ids was empty: provide at least one requirement id")
+
+    try:
+        with BrainRuntimeMCP(brain_root) as mcp:
+            if args.source is not None:
+                requirements = _select_by_source(mcp, args.source)
+            else:
+                requirements = _select_by_ids(mcp, ids)
+    except MCPToolError as exc:
+        return _err(str(exc))
+    except MCPError as exc:
+        return _err(f"brain-runtime transport error: {exc}")
+    except OSError as exc:
+        # brain-runtime-mcp not on PATH / failed to spawn — brain unreachable.
+        return _err(f"could not reach brain-runtime: {exc}")
+
+    markdown = render_markdown(requirements)
+
+    if args.out:
+        out_path = Path(args.out).resolve()
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(markdown, encoding="utf-8")
+        except OSError as exc:
+            return _err(f"could not write --out {out_path}: {exc}")
+    else:
+        sys.stdout.write(markdown)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
