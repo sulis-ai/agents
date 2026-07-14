@@ -1,3 +1,19 @@
+## v0.171.0 — 2026-07-14
+
+**Minor — release-train batch.**
+
+- The requirements-analyst now authors its outputs as brain entities. Each
+  requirement is composed at authoring time with its real fields — priority,
+  verification method, acceptance criteria, and the ISO-29148 level / ATAM
+  significance / derivation lenses — sourced from a real Opportunity or Actor,
+  then saved through the brain-runtime MCP into the unified ~/.sulis/.brain
+  graph. This retires the brittle SRD regex extractor and its synthetic
+  placeholders. NFRs map to axis=standard requirements; misuse cases to
+  negative requirements plus verifying scenarios; and the SRD's requirement
+  sections are rendered deterministically from the graph so the prose can no
+  longer drift. Adds the sulis-author-requirement and sulis-render-requirements
+  CLIs and a stdlib brain-runtime MCP client.
+
 ## v0.170.0 — 2026-06-26
 
 **Minor — release-train batch.**
