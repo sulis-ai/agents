@@ -1,3 +1,17 @@
+## v0.173.0 — 2026-07-14
+
+**Minor — release-train batch.**
+
+- The requirements-analyst now graph-sources its diagrams, extending the brain-native
+  posture from requirements to diagrams. State diagrams are rendered from an authored
+  statemachine entity (via /sulis-brain:render-lifecycle); use-case diagrams are a
+  rendered view of the actor+scenario graph; both are catalogued as DerivedArtifacts.
+  Sequence and data-flow diagrams stay authored Mermaid (no source entity — the
+  convention boundary), and process-flow is a business Workflow, distinct from a
+  scenario's linear verification journey. Adds sulis-author-statemachine,
+  sulis-render-usecase, sulis-emit-derivedartifact, and a Diagram Entities Doctrine in
+  the analyst def. Decision dna:decision:01KXGDK31AEHFQ6G0NTKWE5E6P (pressure-tested).
+
 ## v0.172.0 — 2026-07-14
 
 **Minor — release-train batch.**
