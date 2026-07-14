@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""sulis-render-usecase — render a use-case diagram (mermaid) as a derived VIEW
+of the existing actor + scenario + requirement graph. No new entity.
+
+A "use case" is an actor interacting with a system capability. The graph already
+holds all three pieces: a Requirement traces to a `source` (a validated
+Opportunity OR a stakeholder Actor); a Scenario `verifies` one or more
+Requirements. This tool composes them into a UML-style use-case picture —
+actors on the left, use-cases (the verifying Scenarios, or the Requirements they
+verify when no Scenario exists yet) as ovals, and an edge from each actor to the
+use-cases it drives.
+
+Selection (exactly one):
+  --source <dna:opportunity|actor ref>  every active Requirement whose `source`
+                                        == it, plus the Scenarios verifying them.
+  --ids id1,id2,...                     exactly those Requirements.
+
+For each selected Requirement:
+  - its `source` is resolved to an Actor node when the source is a `dna:actor:`
+    ref (looked up via the MCP); an Opportunity-sourced (or unresolvable)
+    Requirement gets the generic "User" actor node.
+  - the Scenarios whose `verifies` contains the Requirement id become the
+    use-case nodes; a Requirement with no Scenario yet contributes a use-case
+    node of its own (so every selected capability shows up).
+
+Output: the Markdown section goes to --out (a path) or stdout. On success exit
+0. On error (brain unreachable, bad selection) print {"ok": false, "error": ...}
+to stderr and exit 1. A selection that matches zero Requirements is NOT an
+error: an empty-but-valid section renders and exit is 0.
+
+Actor-domain note: `BrainRuntimeMCP.query` defaults its `domain` to
+"product-development", but Actor is a foundation entity. Verified empirically
+against the real brain-runtime: the runtime routes an Actor read to the
+foundation store regardless of the passed domain, so both `get("actor", id)`
+and `query("actor", ...)` resolve a foundation Actor under the default domain.
+This tool resolves actors by their exact id with `get("actor", source)`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _mcp_client import BrainRuntimeMCP, MCPError, MCPToolError  # noqa: E402
+
+
+# Longest a Requirement statement is shown as a use-case label before it is
+# truncated (a Requirement statement is a full sentence; a use-case oval wants a
+# short verb-phrase). Scenario names are shown in full.
+_MAX_REQ_LABEL = 60
+
+# The generic actor used when a Requirement is Opportunity-sourced (no
+# stakeholder Actor) or its Actor can't be resolved.
+_GENERIC_ACTOR = {"id": "actor_user", "label": "User"}
+
+
+def _default_brain_root() -> str:
+    return os.environ.get("BRAIN_RUNTIME_ROOT") or str(
+        Path.home() / ".sulis" / ".brain"
+    )
+
+
+def _err(message: str) -> int:
+    print(json.dumps({"ok": False, "error": message}, indent=2), file=sys.stderr)
+    return 1
+
+
+# ─── pure rendering ─────────────────────────────────────────────────────────
+
+
+def _label(text: str | None) -> str:
+    """Mermaid-safe label: collapse whitespace, neutralise embedded quotes.
+
+    The label is emitted inside a double-quoted mermaid node (`([ "..." ])` /
+    `[[ "..." ]]`), so a literal `"` would close the quote early; it is swapped
+    for a single quote. Newlines/tabs collapse to single spaces so a node stays
+    on one line.
+    """
+    collapsed = " ".join(str(text or "").split())
+    return collapsed.replace('"', "'")
+
+
+def _dedup_sorted(nodes: list[dict]) -> list[dict]:
+    """Nodes de-duplicated by id and sorted by id — the deterministic order."""
+    by_id: dict[str, dict] = {}
+    for node in nodes:
+        node_id = str(node.get("id", ""))
+        by_id.setdefault(node_id, node)
+    return [by_id[node_id] for node_id in sorted(by_id)]
+
+
+def render_usecase_markdown(
+    actors: list[dict], usecases: list[dict], edges: list[dict]
+) -> str:
+    """Deterministic mermaid `flowchart LR` use-case section. Pure (no I/O).
+
+    `actors` and `usecases` are `{"id", "label"}` node dicts; `edges` are
+    `{"from", "to"}` dicts naming an actor node and a use-case node. Nodes are
+    de-duplicated by id and rendered in id order; edges are de-duplicated and
+    rendered in (from, to) order — so the same graph always yields byte-identical
+    Markdown. Actors render as stadium nodes `([ ])`, use-cases as subroutine
+    nodes `[[ ]]`. An empty selection still renders a valid (node-less) flowchart.
+    """
+    lines: list[str] = ["### Use Cases", "", "```mermaid", "flowchart LR"]
+
+    for actor in _dedup_sorted(actors):
+        lines.append(f'  {actor["id"]}(["{_label(actor.get("label"))}"])')
+    for usecase in _dedup_sorted(usecases):
+        lines.append(f'  {usecase["id"]}[["{_label(usecase.get("label"))}"]]')
+
+    seen_edges: set[tuple[str, str]] = set()
+    edge_lines: list[str] = []
+    for edge in edges:
+        pair = (str(edge.get("from", "")), str(edge.get("to", "")))
+        if pair in seen_edges:
+            continue
+        seen_edges.add(pair)
+        edge_lines.append(f"  {pair[0]} --> {pair[1]}")
+    lines.extend(sorted(edge_lines))
+
+    lines.append("```")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+# ─── graph assembly (impure — reads the brain via the MCP) ──────────────────
+
+
+def _is_active(entity: dict) -> bool:
+    return entity.get("sys_status", "active") == "active"
+
+
+def _node_slug(entity_ref: str) -> str:
+    """The ULID tail of a `dna:<type>:<ulid>` ref — a mermaid-safe node token."""
+    return str(entity_ref).rsplit(":", 1)[-1]
+
+
+def _actor_node(mcp: BrainRuntimeMCP, source: str | None) -> dict:
+    """Resolve a Requirement's `source` to an actor node.
+
+    An Actor-sourced Requirement (`dna:actor:<ulid>`) resolves to that Actor's
+    node (labelled by name, falling back to kind); anything else — an
+    Opportunity source, a missing source, or an Actor that can't be read back —
+    maps to the generic "User" actor.
+    """
+    if source and str(source).startswith("dna:actor:"):
+        actor = mcp.get("actor", source)
+        if actor:
+            label = actor.get("name") or actor.get("kind") or "Actor"
+            return {"id": f"actor_{_node_slug(source)}", "label": label}
+    return dict(_GENERIC_ACTOR)
+
+
+def _usecase_from_scenario(scenario: dict) -> dict:
+    return {
+        "id": f"uc_{_node_slug(scenario.get('id', ''))}",
+        "label": scenario.get("name") or scenario.get("id", ""),
+    }
+
+
+def _usecase_from_requirement(req: dict) -> dict:
+    statement = str(req.get("statement", "")).strip()
+    if len(statement) > _MAX_REQ_LABEL:
+        statement = statement[: _MAX_REQ_LABEL - 1].rstrip() + "…"
+    return {
+        "id": f"uc_{_node_slug(req.get('id', ''))}",
+        "label": statement or req.get("id", ""),
+    }
+
+
+def _assemble(
+    mcp: BrainRuntimeMCP, requirements: list[dict]
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Compose actors, use-cases, and edges from the selected Requirements.
+
+    For each active Requirement: resolve its actor node, find the active
+    Scenarios verifying it (each a use-case), and draw actor→use-case edges. A
+    Requirement with no Scenario contributes a use-case of its own so the
+    capability is never dropped from the picture.
+    """
+    actors: list[dict] = []
+    usecases: list[dict] = []
+    edges: list[dict] = []
+
+    for req in requirements:
+        if not _is_active(req):
+            continue
+        actor = _actor_node(mcp, req.get("source"))
+        actors.append(actor)
+
+        scenarios = [
+            s
+            for s in mcp.query(
+                "scenario",
+                [{"field": "verifies", "op": "contains", "value": req.get("id")}],
+            )
+            if _is_active(s)
+        ]
+        if scenarios:
+            for scenario in scenarios:
+                usecase = _usecase_from_scenario(scenario)
+                usecases.append(usecase)
+                edges.append({"from": actor["id"], "to": usecase["id"]})
+        else:
+            usecase = _usecase_from_requirement(req)
+            usecases.append(usecase)
+            edges.append({"from": actor["id"], "to": usecase["id"]})
+
+    return actors, usecases, edges
+
+
+# ─── selection ──────────────────────────────────────────────────────────────
+
+
+def _select_by_source(mcp: BrainRuntimeMCP, source: str) -> list[dict]:
+    return mcp.query(
+        "requirement", [{"field": "source", "op": "eq", "value": source}]
+    )
+
+
+def _select_by_ids(mcp: BrainRuntimeMCP, ids: list[str]) -> list[dict]:
+    found: list[dict] = []
+    for entity_id in ids:
+        entity = mcp.get("requirement", entity_id)
+        if entity is not None:
+            found.append(entity)
+    return found
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Render a use-case diagram (mermaid) as a derived view of "
+        "the actor + scenario + requirement graph."
+    )
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
+        "--source",
+        help="a dna:opportunity|actor ref: diagram every active Requirement "
+        "whose `source` == it, plus the Scenarios verifying them",
+    )
+    selection.add_argument(
+        "--ids",
+        help="comma-separated Requirement ids to diagram exactly",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="write the Markdown here (default: stdout)",
+    )
+    parser.add_argument(
+        "--brain-root",
+        default=None,
+        help="brain root passed to the MCP as BRAIN_RUNTIME_ROOT "
+        "(default: env BRAIN_RUNTIME_ROOT or ~/.sulis/.brain)",
+    )
+    args = parser.parse_args()
+
+    brain_root = args.brain_root or _default_brain_root()
+
+    ids: list[str] = []
+    if args.ids is not None:
+        ids = [part.strip() for part in args.ids.split(",") if part.strip()]
+        if not ids:
+            return _err("--ids was empty: provide at least one requirement id")
+
+    try:
+        with BrainRuntimeMCP(brain_root) as mcp:
+            if args.source is not None:
+                requirements = _select_by_source(mcp, args.source)
+            else:
+                requirements = _select_by_ids(mcp, ids)
+            actors, usecases, edges = _assemble(mcp, requirements)
+    except MCPToolError as exc:
+        return _err(str(exc))
+    except MCPError as exc:
+        return _err(f"brain-runtime transport error: {exc}")
+    except OSError as exc:
+        # brain-runtime-mcp not on PATH / failed to spawn — brain unreachable.
+        return _err(f"could not reach brain-runtime: {exc}")
+
+    markdown = render_usecase_markdown(actors, usecases, edges)
+
+    if args.out:
+        out_path = Path(args.out).resolve()
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(markdown, encoding="utf-8")
+        except OSError as exc:
+            return _err(f"could not write --out {out_path}: {exc}")
+    else:
+        sys.stdout.write(markdown)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

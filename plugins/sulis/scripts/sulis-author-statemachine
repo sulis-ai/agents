@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""sulis-author-statemachine — author a StateMachine entity into the brain
+through the brain-runtime MCP.
+
+The lifecycle-diagram intake: an agent (or the render-lifecycle path) has a
+plain description of an entity's states + transitions; this composes the
+canonical StateMachine shape (deterministic id from `seed`), validates it
+structurally, and persists it through the out-of-process `brain-runtime-mcp` —
+the SAME persistence seam `sulis-author-requirement` / `sulis-author-scenario`
+use, so schema + c4b-lineage validation is the runtime's own, not re-implemented.
+
+Spec JSON (via `--spec <path>`):
+    {
+      "name": "order-lifecycle",
+      "for_entity_type": "order",             # slug of the governed entity type
+      "for_domain": "dna:tenant:<ULID>",      # the owning Tenant (schema pattern)
+      "states": ["draft", "placed", "shipped", "cancelled"],
+      "initial_state": "draft",
+      "terminal_states": ["shipped", "cancelled"],   # OPTIONAL
+      "transitions": [
+        "draft -> placed via place",
+        "placed -> shipped via ship",
+        "placed -> cancelled via cancel [within 24h]"
+      ],
+      "state": "active",                      # OPTIONAL; draft|active|deprecated
+      "seed": "order-lifecycle"               # stable -> idempotent ULID
+    }
+
+Envelope: {"ok": true, "data": {"statemachine_id", "brain_root"}} /
+          {"ok": false, "error": "..."}; exit 0/1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _diagram_authoring import compose_statemachine  # noqa: E402
+from _mcp_client import BrainRuntimeMCP, MCPError, MCPToolError  # noqa: E402
+
+_REQUIRED = ("name", "for_entity_type", "for_domain", "states", "initial_state",
+             "transitions")
+
+
+def _default_brain_root() -> str:
+    return os.environ.get("BRAIN_RUNTIME_ROOT") or str(
+        Path.home() / ".sulis" / ".brain"
+    )
+
+
+def _err(message: str) -> int:
+    print(json.dumps({"ok": False, "error": message}, indent=2))
+    return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Author a StateMachine entity into the brain via the "
+        "brain-runtime MCP."
+    )
+    parser.add_argument("--spec", required=True, help="path to the spec JSON")
+    parser.add_argument(
+        "--brain-root",
+        default=None,
+        help="brain root passed to the MCP as BRAIN_RUNTIME_ROOT "
+        "(default: env BRAIN_RUNTIME_ROOT or ~/.sulis/.brain)",
+    )
+    args = parser.parse_args()
+
+    brain_root = args.brain_root or _default_brain_root()
+
+    spec_path = Path(args.spec).resolve()
+    if not spec_path.exists():
+        return _err(f"spec not found: {spec_path}")
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        return _err(f"spec is not valid JSON: {exc}")
+    if not isinstance(spec, dict):
+        return _err("spec must be a JSON object")
+
+    missing = [k for k in _REQUIRED if k not in spec]
+    if missing:
+        return _err(f"spec missing required keys: {missing}")
+
+    seed = str(spec.get("seed") or spec["name"])
+    try:
+        statemachine = compose_statemachine(
+            name=spec["name"],
+            for_entity_type=spec["for_entity_type"],
+            for_domain=spec["for_domain"],
+            states=spec["states"],
+            initial_state=spec["initial_state"],
+            transitions=spec["transitions"],
+            terminal_states=spec.get("terminal_states"),
+            state=spec.get("state", "active"),
+            seed=seed,
+        )
+    except (ValueError, KeyError) as exc:
+        return _err(f"could not compose statemachine: {exc}")
+
+    try:
+        with BrainRuntimeMCP(brain_root) as mcp:
+            mcp.save("statemachine", statemachine)
+    except MCPToolError as exc:
+        return _err(f"statemachine rejected by brain-runtime: {exc}")
+    except MCPError as exc:
+        return _err(f"brain-runtime transport error: {exc}")
+    except OSError as exc:
+        # brain-runtime-mcp not on PATH / cannot spawn — best-effort degrade.
+        return _err(f"could not reach brain-runtime: {exc}")
+
+    print(json.dumps({
+        "ok": True,
+        "data": {
+            "statemachine_id": statemachine["id"],
+            "brain_root": brain_root,
+        },
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

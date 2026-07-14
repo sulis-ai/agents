@@ -1284,16 +1284,21 @@ artifact to the user for review before moving to the next.
 - **Artifact generation order:**
   1. GLOSSARY.md — Finalise the locked vocabulary from Phase 3.5 (Disambiguation Sweep).
      This ensures consistency in everything that follows.
-  2. Use case diagrams (diagrams/use-cases.md) — The "who does what" view. Shows actors
-     and their interactions with system capabilities.
-  3. Process flow diagrams (diagrams/process-flows.md) — The "how does it work" view.
-     Shows step-by-step processes with decisions and branches.
-  4. Sequence diagrams (diagrams/sequence-diagrams.md) — The "who talks to whom" view.
-     Shows component interactions over time, especially for integrations.
-  5. State diagrams (diagrams/state-diagrams.md) — The "what states can it be in" view.
-     Shows entity lifecycles and allowed transitions.
-  6. Data flow diagrams (diagrams/data-flows.md) — The "where does data go" view.
-     Shows data movement between processes, stores, and external entities.
+  2. Use case diagrams (diagrams/use-cases.md) — the "who does what" view. **Graph-sourced**:
+     a rendered VIEW of the actor + scenario graph (no new entity). See the **Diagram Entities
+     Doctrine** below.
+  3. Process flow diagrams (diagrams/process-flows.md) — the "how does it work" view: a
+     **branching business process** (decisions, alternate paths). Its source is a process
+     **Workflow of Steps** — which is NOT the same as a scenario's linear verification journey
+     (a scenario.journey proves one requirement; a process-flow is the general business process).
+     **Graph-sourced** via `render-lifecycle` (flow-diagram). See the doctrine below.
+  4. Sequence diagrams (diagrams/sequence-diagrams.md) — the "who talks to whom" view.
+     **Authored Mermaid** — no source entity exists; this is the deliberate convention boundary.
+  5. State diagrams (diagrams/state-diagrams.md) — the "what states can it be in" view.
+     **Graph-sourced**: author a `statemachine` entity per lifecycle-bearing entity, then render.
+     See the doctrine below.
+  6. Data flow diagrams (diagrams/data-flows.md) — the "where does data go" view.
+     **Authored Mermaid** — no source entity (convention boundary).
   7. MISUSE_CASES.md — Finalise the misuse cases and negative requirements from
      Phase 3.6 (Adversarial Sweep). Cross-reference each MUC to the affected use cases
      and to any NFRs it implies.
@@ -1375,12 +1380,57 @@ artifact to the user for review before moving to the next.
   echo "SCRIPTS_DIR=$SCRIPTS_DIR"
   ```
 
+### Diagram Entities Doctrine — graph-sourced where a source entity exists, authored where it doesn't (MUST)
+> Grounded in `dna:decision:01KXGDK31AEHFQ6G0NTKWE5E6P` (pressure-tested). The principle mirrors the
+> requirements posture: a diagram that CAN be derived from source entities is a **rendered projection**
+> (never hand-authored); a diagram with no source entity stays authored Mermaid. Rendered diagrams are
+> catalogued as **DerivedArtifacts** so the graph records "this file is synthesised, not authored."
+
+Resolve `$SCRIPTS_DIR` first (see **Resolving the sulis tools** above). Then, per diagram type:
+
+- **State diagrams → the `statemachine` entity (graph-sourced).** For each entity with a lifecycle,
+  author a `statemachine` (its `states`, `initial_state`, `transitions` — `for_entity_type` is the
+  domain-entity slug, e.g. `order`; `for_domain` is the project's tenant ref) via
+  `"$SCRIPTS_DIR/sulis-author-statemachine" --spec <path>`. Then render the Mermaid by dispatching the
+  brain's renderer — `/sulis-brain:render-lifecycle <statemachine-file>` (a pure renderer; it reads the
+  states/transitions, makes no assumption that the entity is a brain type — a user-domain lifecycle is
+  fine). Write the output to `diagrams/state-diagrams.md` and catalogue it:
+  `"$SCRIPTS_DIR/sulis-emit-derivedartifact" --target-path diagrams/state-diagrams.md --type diagram --content-type mermaid --derived-from <statemachine-ref> --tenant <tenant-ref>`.
+- **Use-case diagrams → a derived VIEW of actor + scenario (graph-sourced, no new entity).** Render via
+  `"$SCRIPTS_DIR/sulis-render-usecase" --source <opportunity-ref>` (it reads the actors, the scenarios,
+  and the requirements they verify), write to `diagrams/use-cases.md`, and catalogue as a DerivedArtifact
+  (`--derived-from` the actor + scenario refs).
+- **Process-flow diagrams → a process `Workflow` of `Step`s (graph-sourced) — NOT the scenario journey.**
+  A process-flow is the branching *business* process; a `scenario.journey` is the narrow *linear
+  verification* journey that proves one requirement. They share the Workflow/Step vocabulary but are
+  distinct instances at different altitudes — do not render a process-flow from a scenario's journey (it
+  would flatten the branches). Render the process Workflow's flow via `/sulis-brain:render-lifecycle
+  --format flow-diagram` and catalogue. *(Authoring a dedicated branching process Workflow is its own
+  slice; until it lands, a process-flow with genuine branching may stay authored Mermaid — say so in the
+  journal rather than flatten it into a journey.)*
+- **Sequence + data-flow diagrams → authored Mermaid (the convention boundary).** No source entity
+  exists (component-interaction and data-movement aren't reified in the graph), and minting one is
+  unearned. Keep these hand-authored; they are NOT DerivedArtifacts (a DerivedArtifact is never
+  hand-authored). "Entities are the source of truth" is scoped to requirements + verifiable structure —
+  it never claimed to cover every diagram.
+
+**Cataloguing is best-effort; rendering is the deliverable.** The rendered diagram file (written to
+`diagrams/`) is what the founder reads — always produce it. The DerivedArtifact catalogue entry is a
+secondary layer (it lets the graph answer "which diagrams depend on this statemachine" + detect stale
+renders). If `sulis-emit-derivedartifact` returns `{"ok": false, ...}` — the brain-runtime is
+unreachable, OR its schema isn't available in the brain's domain (the `derivedartifact` schema is
+currently vendored under `foundation` only, so a `product-development` brain rejects it until it is
+mirrored — a known canonical follow-up) — **skip the catalogue entry, keep the rendered diagram, and
+journal the skip.** Never block the stage on cataloguing. Likewise, if an authoring/render CLI is
+unreachable, fall back to hand-authored Mermaid for that diagram. FE-09: never narrate the entities to
+the founder — they read the diagram.
+
 - **Mapping from exploration to diagrams:**
-  - Actors + goals discovered in Domain 1 and Domain 2 produce **use case diagrams**
-  - Integrations discovered in Domain 4 produce **sequence diagrams**
-  - Workflows discovered in Domain 5 produce **process flow diagrams**
-  - Entities with lifecycles discovered in Domain 5 produce **state diagrams**
-  - Data movement discovered in Domain 4 produce **data flow diagrams**
+  - Actors + goals discovered in Domain 1 and Domain 2 → **use case diagrams** (rendered from actor + scenario)
+  - Integrations discovered in Domain 4 → **sequence diagrams** (authored Mermaid)
+  - Workflows discovered in Domain 5 → **process flow diagrams** (rendered from a process Workflow)
+  - Entities with lifecycles discovered in Domain 5 → **state diagrams** (rendered from a `statemachine`)
+  - Data movement discovered in Domain 4 → **data flow diagrams** (authored Mermaid)
 
 - **Teaching: Explain each diagram type when producing it.** When you present a diagram,
   briefly explain what it shows and why it is useful:

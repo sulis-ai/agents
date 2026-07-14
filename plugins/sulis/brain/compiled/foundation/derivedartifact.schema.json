@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sulis.co/dna/schema/derivedartifact/1.0.0",
+  "title": "DerivedArtifact",
+  "description": "the catalogue entry for any file or section that is NEVER hand-authored, always synthesised from canonical state. Reifies the type-level declaration of an output: which source entities it derives from, which Workflow synthesises it, where it lands on disk (target_path), what coherence constraints downstream consumers depend on (e.g. version marker in CONSUMER_HOWTO equals Project version), and when it was last synthesised (last_synthesised_at + last_synthesised_run_id tracing to the LifecycleRun that produced it). Belongs to a Tenant (each business's derived-artifact catalogue is tenant-scoped). Conceptual model: a DerivedArtifact instance IS-A PROV-O prov:Entity that prov:wasDerivedFrom one or more source entities and prov:wasGeneratedBy the synthesis Workflow's LifecycleRun. Same shape across every domain: PD plugin docs (plugin.json description, marketplace.json plugin description, CONSUMER_HOWTO entity catalogue, README schema counts, mermaid diagrams from render-lifecycle, GRAPH.yaml from render-graph, INDEX.md from dna-runner compile), insurance-broking (regulatory disclosure PDFs derived from policy entities, rate-engine compiled tables), brand-identity (tokens.css + logo.svg + type-stack.md derived from canonical brand entities), and the sulis-ai/plugins marketplace itself (every plugin.json and marketplace.json description per L31 narrative-doc sweep).",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "required": [
+    "id",
+    "name",
+    "belongs_to_tenant",
+    "type",
+    "target_path",
+    "derived_from",
+    "state",
+    "valid_from",
+    "sys_status"
+  ],
+  "properties": {
+    "sys_status": {
+      "enum": [
+        "active",
+        "archived",
+        "deleted",
+        "purged"
+      ]
+    },
+    "valid_from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "valid_to": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^dna:derivedartifact:[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "name": {
+      "type": "string",
+      "description": "human-readable label \u2014 e.g. 'plugin.json description for sulis-brain', 'CONSUMER_HOWTO entity catalogue section', 'render-lifecycle mermaid diagram for quote-lifecycle'"
+    },
+    "belongs_to_tenant": {
+      "type": "string",
+      "pattern": "^dna:(tenant):[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "type": {
+      "enum": [
+        "documentation",
+        "diagram",
+        "manifest",
+        "schema",
+        "render",
+        "other"
+      ],
+      "description": "the artifact-classification kind \u2014 documentation is markdown/text docs; diagram is mermaid/graphviz/etc.; manifest is plugin.json/marketplace.json/package.json style metadata; schema is JSON Schema/SHACL emitted by dna-runner compile; render is engine-consumable like GRAPH.yaml/BPMN; other is a catch-all"
+    },
+    "target_path": {
+      "type": "string",
+      "description": "filesystem path relative to source.path of the containing Project \u2014 e.g. 'plugins/sulis-brain/.claude-plugin/plugin.json' as a manifest, or 'compiled/CONSUMER_HOWTO.md#entity-catalogue' as a section selector for sub-file targets; SHOULD resolve within the Project.source.path region to keep cross-repo dispatches inside the audit perimeter"
+    },
+    "derived_from": {
+      "type": "string",
+      "description": "JSON-encoded array per L29 \u2014 each entry is a content-addressed reference to a source: typically `{kind: 'entity', ref: 'dna:entity:<name>'}` or `{kind: 'file', path: '<path>'}` or `{kind: 'lessons', anchor: 'L31'}` or `{kind: 'decision-record', ref: 'DR-018'}`. Compiles to prov:wasDerivedFrom on the wire. v0.7 grammar may promote to a tagged-union when JSON-shaped fields gain a first-class primitive",
+      "x-sensitive": true
+    },
+    "synthesis_workflow_ref": {
+      "type": "string",
+      "pattern": "^dna:(workflow):[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "the Workflow that produces this DerivedArtifact \u2014 optional because some DerivedArtifacts are produced ad-hoc by a renderer skill outside a formal Workflow during early development; when this is set, every regeneration is auditable via a LifecycleRun of the named Workflow"
+    },
+    "last_synthesised_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "timestamp of the most recent successful synthesis run; staleness queries compare this against source-entity update timestamps"
+    },
+    "last_synthesised_run_id": {
+      "type": "string",
+      "description": "the LifecycleRun.run_id of the synthesis event \u2014 content-addressed cross-reference to the audit trail; compiles to prov:wasGeneratedBy"
+    },
+    "coherence_constraints": {
+      "type": "string",
+      "description": "JSON-encoded array per L29 \u2014 each entry is a constraint predicate the synthesis must enforce or downstream consumer must verify \u2014 e.g. a 'version_marker_equals_plugin_version' predicate with expected_source 'plugin.json.version' and target 'CONSUMER_HOWTO.md#footer'. A future CoherenceConstraint entity will promote these when Walk-2 demand materialises",
+      "x-sensitive": true
+    },
+    "content_type": {
+      "enum": [
+        "markdown",
+        "yaml",
+        "json",
+        "jsonld",
+        "mermaid",
+        "plain-text",
+        "html",
+        "svg",
+        "css",
+        "other"
+      ],
+      "description": "the wire format of the materialised file \u2014 informs renderers and consumers; optional for sub-file section targets where the parent file's content_type applies"
+    },
+    "state": {
+      "enum": [
+        "provisional",
+        "active",
+        "archived",
+        "superseded",
+        "deprecated"
+      ]
+    },
+    "deprecated_for": {
+      "type": "string",
+      "pattern": "^dna:(derivedartifact):[0-9A-HJKMNP-TV-Z]{26}$"
+    }
+  },
+  "x-schema-org-extends": "schema:CreativeWork"
+}
